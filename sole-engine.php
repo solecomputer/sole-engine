@@ -3,7 +3,7 @@
  * Plugin Name:       Sole Engine - AI LLM Provider
  * Plugin URI:        https://sole.computer/wordpress/engine/
  * Description:       A site-wide AI engine for WordPress: one key, one place to configure, and a local API that powers AI features across your plugins.
- * Version:           1.0.0
+ * Version:           1.0.1
  * Requires at least: 6.5
  * Requires PHP:      8.3
  * Author:            Sole Computer

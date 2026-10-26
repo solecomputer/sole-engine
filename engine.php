@@ -64,12 +64,11 @@ final class Engine_ErrorTtlResolver implements Engine_ErrorTtlResolverInterface 
                                                                                 
                                                                               
                                                                             
-                                                                         
+                                         
         return match ($errorCode) {
                                                                                
                                                                             
                                                                            
-                                                       
             "user_key_invalid", "account_disabled" => self::TTL_NONE,
                                                                      
             "site_purging", "caller_blocked", "semantic_disabled" => self::TTL_NONE,
@@ -135,19 +134,16 @@ final class Engine_Llm implements Engine_LlmInterface {
     private const TTL_SUCCESS_SECONDS = 86400;
                                                                                
                                                                                
-                                                                                
-                                                           
+                                                                                 
                                                                                
-                                                                               
-                                                                       
+                                                                            
                                                          
                                                                        
                                                                             
                                                                              
                                                                              
-                                                                           
-                                                                       
-                                                                            
+                                                                             
+                                                                      
                                                                               
                                                                  
                                                                                
@@ -530,7 +526,7 @@ final class Engine_LlmSync implements Engine_LlmSyncInterface {
                                                                               
                                                                          
                                                                          
-                                                                         
+                                      
 final class Engine_ReplyString implements Engine_ReplyStringInterface {
     private bool $isPending;
     private bool $isSuccessful;
@@ -617,7 +613,7 @@ final class Engine_Semantic implements Engine_SemanticInterface {
                                                 
                                                                               
                                                                                
-                                       
+                  
     private const TTL_DEDUP_SEARCH_SECONDS = 300;
 
     private Cache_StoreInterface $cacheStore;
@@ -928,9 +924,10 @@ final class Engine_Semantic implements Engine_SemanticInterface {
       
                                                                           
                                                                           
+                                                                             
                                                                             
-                                                                       
-                                                                           
+                                                                      
+                                                              
        
     private function rehydrateSearchHits(array $rawHits): string {
         $postIds = [];
@@ -946,9 +943,21 @@ final class Engine_Semantic implements Engine_SemanticInterface {
         $postIds = \array_values(\array_unique($postIds));
         $postsMap = [];
         if (!empty($postIds) && \function_exists("get_posts")) {
+                                                                    
+                                                                                  
+                                                                               
+                                                                             
+                                                                        
+                                                                            
+                                                                                
+                                                                               
+                                                                       
+            $publicTypes = \function_exists("get_post_types")
+                ? \array_values(\get_post_types(["public" => true]))
+                : ["post", "page"];
             $posts = \get_posts([
                 "post__in" => $postIds,
-                "post_type" => "any",
+                "post_type" => $publicTypes,
                 "post_status" => "any",
                 "posts_per_page" => \count($postIds),
                 "no_found_rows" => true,
@@ -1183,6 +1192,7 @@ final class Engine_SiteIdResolver implements Engine_SiteIdResolverInterface {
     private Engine_SiteIdentityReaderInterface $identityReader;
     private ?Diagnostics_StoreInterface $diagnostics;
     private static bool $fallbackRecordedThisRequest = false;
+    private static bool $divergenceRecordedThisRequest = false;
 
     public function __construct(
         ?Engine_SiteIdentityReaderInterface $identityReader = null,
@@ -1203,7 +1213,9 @@ final class Engine_SiteIdResolver implements Engine_SiteIdResolverInterface {
         }
         $persistedHome = $this->identityReader->readPersistedHome();
         if ($persistedHome !== null) {
-            return $this->normalizer->normalize($persistedHome);
+            $siteId = $this->normalizer->normalize($persistedHome);
+            $this->recordConstantDivergence($siteId);
+            return $siteId;
         }
         if (\defined("WPINC") && !self::$fallbackRecordedThisRequest) {
             self::$fallbackRecordedThisRequest = true;
@@ -1215,6 +1227,65 @@ final class Engine_SiteIdResolver implements Engine_SiteIdResolverInterface {
             );
         }
         return $this->normalizer->normalize($requestDerivedFallback);
+    }
+
+       
+                                                                              
+      
+                                                                                 
+                                                                         
+                                                      
+      
+                                                                      
+                                                                             
+                                                                              
+                                                                            
+                                             
+                                                                            
+                                                                         
+                                                                                  
+                                      
+      
+                                                                            
+                                                                             
+                                                                                  
+                                                                       
+                                                                             
+                                                                          
+                                                                   
+      
+                                                                                 
+                                                                                
+                                                                               
+                                              
+      
+                                                                                 
+       
+    private function recordConstantDivergence(string $siteId): void {
+        if (self::$divergenceRecordedThisRequest || !\defined("WP_HOME")) {
+            return;
+        }
+        $constant = \WP_HOME;
+        if (!\is_string($constant) || $constant === "") {
+            return;
+        }
+        $constantSiteId = $this->normalizer->normalize(
+            \function_exists("untrailingslashit") ? \untrailingslashit($constant) : \rtrim($constant, "/")
+        );
+        if ($constantSiteId === $siteId) {
+            return;
+        }
+        self::$divergenceRecordedThisRequest = true;
+        $diagnostics = $this->diagnostics ?? (new Diagnostics_Factory())->makeStore();
+        $diagnostics->recordError(
+            "site_identity_constant_divergence",
+            "site_identity: WP_HOME resolves to site_id " . $constantSiteId
+                . " but the persisted home row resolves to " . $siteId
+                . ", and the persisted row is authoritative. If another install shares this "
+                . "database row, both write to the same engine namespace and either can delete "
+                . "the other's vectors.",
+            \gmdate("c")
+        );
     }
 
                               

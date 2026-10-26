@@ -9,8 +9,7 @@ declare(strict_types=1);
                                                                                  
                                                                                   
                                                                              
-                                                                             
-                                                             
+                                                                               
 
 namespace {
     if (!defined("ABSPATH")) {
@@ -64,6 +63,40 @@ namespace {
 }
 
 namespace SoleEngineWP {
+
+       
+                                                                        
+                
+      
+                                                                             
+                                                                            
+                                                                             
+                                                                                 
+                                                                              
+                                                                           
+                                                                             
+      
+                                                                               
+                                                                       
+                                                                             
+                                                                                 
+                                                                             
+                      
+       
+    final class Core_Wpdb {
+        public static function isAskable(mixed $wpdb): bool {
+            if (!isset($wpdb) || !\is_object($wpdb) || !\method_exists($wpdb, "get_var")) {
+                return false;
+            }
+            if (\property_exists($wpdb, "ready") && $wpdb->ready === false) {
+                return false;
+            }
+            if (\method_exists($wpdb, "flush")) {
+                $wpdb->flush();
+            }
+            return true;
+        }
+    }
                                                                                  
                                                                                    
                                                                                    
@@ -81,8 +114,7 @@ namespace SoleEngineWP {
                               
       
                                                                                
-                                                                                
-                                                                             
+                                                 
     interface SoleEngineSyncReplyInterface {
         public function isSuccessful(): bool;
         public function getReply(): ?string;
@@ -141,8 +173,7 @@ namespace SoleEngineWP {
                                                                                      
                                                                                     
                                                                                      
-                                                                                
-                                                     
+                                                 
     interface Config_WpAiInterface {
         public function getSyncTimeout(): int;
         public function isWpProviderEnabled(): bool;

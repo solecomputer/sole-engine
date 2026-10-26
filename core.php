@@ -6,9 +6,10 @@ declare(strict_types=1);
                                                                             
                                                                                   
                                                                                
-                                                                   
+                            
 
 namespace SoleEngineWP {
+
     if (!defined("ABSPATH")) {
         exit;
     }
@@ -171,10 +172,8 @@ namespace SoleEngineWP {
                                                                                  
                                                     
       
-                                                                                 
-                                                                                 
-                                                                                  
-                                                            
+                                                                            
+                                                                         
     function sole_engine_llm_sync(): SoleEngineLLMSyncInterface {
         return Core_Registry::getInstance()->getLlmSync();
     }

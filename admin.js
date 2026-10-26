@@ -185,7 +185,11 @@
                     } else {
                       readField('sole_engine_account_status', 'error');
                       readField('sole_engine_account_checked_at', 'error');
-                      if (accountResult) accountResult.textContent = errorCode || 'Account check failed.';
+                      if (accountResult) {
+                        accountResult.textContent = payload && payload.data && payload.data.message
+                          ? payload.data.message
+                          : 'Account check failed.';
+                      }
                     }
                     applySummary(payload);
                     return;

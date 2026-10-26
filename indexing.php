@@ -60,7 +60,10 @@ require_once __DIR__ . "/contracts.php";
                                                              
    
 final class Indexing_EmbeddingsClient {
-    private const ERROR_CONFIG_MISSING = "config_missing";
+                                                                        
+                                                                         
+                                                                
+    public const ERROR_CONFIG_MISSING = "config_missing";
                                                                            
                                                                           
                                                                            
@@ -258,17 +261,60 @@ final class Indexing_EmbeddingsClient {
    
 class Indexing_ContentProcessor {
     public const META_INDEXED_HASH = "sole_engine_indexed_hash";
+       
+                                                            
+      
+                                                                              
+                                                                               
+                                                                               
+                                                                        
+                                                                               
+                                                                               
+                                                                     
+      
+                                                                            
+                        
+       
+    public const INDEXED_FIELDS = ["post_title", "post_content", "post_excerpt"];
+
+       
+                                                                        
+                                                                              
+                                                                     
+                                                                
+      
+                                                                           
+                                                                          
+                                                                     
+                                                    
+                                                                                 
+                                                   
+      
+                                                                             
+                                                                              
+                                                                             
+                            
+      
+                                                    
+       
+    public static function deleteSelectorsFor(int $postId): array {
+        $selectors = [];
+        foreach (self::INDEXED_FIELDS as $field) {
+            $selectors[] = ["source_type" => "wp_post", "entity_id" => $postId, "field" => $field];
+        }
+        return $selectors;
+    }
     private const MAX_CHUNK_CHARS = 1500;
 
                                                                       
                                                                         
-                                                                          
-                                                                      
+                                                                             
+                                                 
                                                                         
                                                                             
                                                                           
                                                                           
-                                                                     
+                               
     public function computeContentHash(\WP_Post $post): string {
         $raw = $this->stripHtml($post->post_title)
             . "\n" . $this->stripHtml($post->post_content)
@@ -300,10 +346,104 @@ class Indexing_ContentProcessor {
                                                                        
                                                                     
        
-    public function removeAllHashes(): void {
-        if (\function_exists("delete_post_meta_by_key")) {
-            \delete_post_meta_by_key(self::META_INDEXED_HASH);
+    public function removeAllHashes(): bool {
+                                                                              
+                                                                           
+          
+                                                                        
+                                                                            
+                                                                              
+                                                  
+          
+                                                                               
+                                                                                 
+                                                            
+        if (!\function_exists("delete_post_meta_by_key")) {
+            return false;
         }
+        if (\delete_post_meta_by_key(self::META_INDEXED_HASH) !== false) {
+            return true;
+        }
+        return !$this->anyReceiptRemains();
+    }
+
+       
+                                                          
+      
+                                                                                    
+                                                                                   
+                                                                              
+                                                                             
+                                                                              
+                                                                          
+                                                                   
+       
+       
+                                                                               
+                                                                                
+                                             
+       
+    public function removeAllHashesWasEffective(): bool {
+        return !$this->anyReceiptRemains();
+    }
+
+    private function anyReceiptRemains(): bool {
+        global $wpdb;
+        if (!Core_Wpdb::isAskable($wpdb)) {
+            return true;
+        }
+                                                                                 
+          
+                                                                                
+                                                        
+          
+                                                                               
+                                                                                 
+                                                            
+                                                                              
+                                                                                
+                                                                                 
+                                                                              
+                                                         
+                                                                               
+                                                                            
+                                                                                  
+                                                     
+          
+                                                                          
+                                                                               
+                                                                               
+                                                                           
+                                     
+          
+                                                                             
+                                                                       
+                                                                               
+                                                                                
+                                                                                 
+               
+          
+                                                                                
+                                                                             
+                                                                      
+          
+                                                                             
+                                                                                
+                                                                           
+                                                                                  
+                                
+        $sql = $wpdb->prepare(
+            "SELECT EXISTS(SELECT 1 FROM {$wpdb->postmeta} WHERE meta_key = %s)",
+            [self::META_INDEXED_HASH]
+        );
+        if (!\is_string($sql)) {
+            return true;
+        }
+        $exists = $wpdb->get_var($sql);
+        if ($exists === null) {
+            return true;
+        }
+        return $exists !== "0";
     }
 
     public function needsIndexing(\WP_Post $post): bool {
@@ -483,6 +623,22 @@ final class Indexing_PostLifecycle {
         $hash = $this->processor->computeContentHash($post);
         $chunks = $this->processor->buildChunkPayload($post, $hash);
         if (\count($chunks) === 0) {
+                                                                               
+                                                          
+              
+                                                                              
+                                                                             
+                                                                              
+                                                                              
+                                                                         
+                                                                            
+                                                                        
+              
+                                                                              
+                                                                           
+                                                                               
+                                                              
+            $this->processor->storeHash($postId, $hash);
             return;
         }
         $result = $this->client->indexChunks($chunks);
@@ -490,7 +646,75 @@ final class Indexing_PostLifecycle {
             $this->processor->storeHash($postId, $hash);
             $this->recordSuccess();
         } else {
-            $this->recordError($result["error"], "indexing: post " . $postId . " (" . $post->post_type . ") failed: " . $result["error"]);
+                                                                 
+              
+                                                                              
+                                                                              
+                                                                   
+                                                                             
+                                                                             
+                                                                               
+                                                                              
+                                                                            
+                                                                    
+                                                                            
+                                                                          
+                                              
+              
+                                                                             
+                                                                              
+                                                                                
+                                                                               
+              
+                                                                               
+                                                                               
+                                                                                
+                                                                                
+                                                                                
+                                                                            
+                        
+              
+                                                                                      
+                                                                              
+                                                                                
+                                                                                
+                                                                            
+                                                                           
+            $this->processor->removeHash($postId);
+
+                                                                             
+                                                                              
+                                                                               
+                                                                       
+                                                                              
+                                                                              
+                                           
+              
+                                                                            
+                                              
+                                                                             
+                                                                        
+                                                                            
+                                                                            
+                                                                             
+                                                                           
+            Indexing_BulkIndexer::requestDrain();
+            if ($result["error"] !== Indexing_EmbeddingsClient::ERROR_CONFIG_MISSING) {
+                                                                              
+                                                                                
+                                                                           
+                                                                               
+                                                                 
+                Indexing_BulkIndexer::armAfterDrainRequest($this->configStore);
+            }
+            if ($result["error"] === "site_purging") {
+                                                                                 
+                                                                              
+                                                                               
+                Indexing_BulkIndexer::recordPurgeLockoutOnce($this->diagnostics);
+            } else {
+                $this->recordError($result["error"], "indexing: post " . $postId . " (" . $post->post_type . ") failed: " . $result["error"]);
+            }
         }
     }
 
@@ -498,7 +722,7 @@ final class Indexing_PostLifecycle {
         if (!$this->configStore->isSemanticEnabled()) {
             return;
         }
-        $result = $this->client->deleteBySelectors([["source_type" => "wp_post", "entity_id" => $postId]]);
+        $result = $this->client->deleteBySelectors(Indexing_ContentProcessor::deleteSelectorsFor($postId));
         if ($result["error"] !== null) {
             $this->recordError($result["error"], "indexing: delete post " . $postId . " failed: " . $result["error"]);
         }
@@ -510,7 +734,7 @@ final class Indexing_PostLifecycle {
             return;
         }
         if ($oldStatus === "publish" && $newStatus !== "publish") {
-            $result = $this->client->deleteBySelectors([["source_type" => "wp_post", "entity_id" => $post->ID]]);
+            $result = $this->client->deleteBySelectors(Indexing_ContentProcessor::deleteSelectorsFor($post->ID));
             if ($result["error"] !== null) {
                 $this->recordError($result["error"], "indexing: unpublish post " . $post->ID . " delete failed: " . $result["error"]);
             }
@@ -544,6 +768,13 @@ final class Indexing_BulkIndexer {
     private const STALE_THRESHOLD_SECONDS = 300;
     private const OPTION_LAST_BATCH_RUN = "sole_engine_index_last_batch_run";
     private const OPTION_BULK_INDEX_NEEDED = "sole_engine_bulk_index_needed";
+                                                                              
+                                                                             
+                    
+    private const BATCH_CONSECUTIVE_FAILURE_LIMIT = 3;
+    private const OPTION_DRAIN_MIGRATION = "sole_engine_drain_migration";
+    private const OPTION_BATCH_OFFSET = "sole_engine_bulk_batch_offset";
+    private const OPTION_LOCKOUT_SEEN = "sole_engine_purge_lockout_seen";
 
     private Indexing_ContentProcessor $processor;
     private Indexing_EmbeddingsClient $client;
@@ -563,17 +794,396 @@ final class Indexing_BulkIndexer {
     }
 
     public function maybeSchedule(): void {
-        if (!$this->configStore->isSemanticEnabled()) {
+                                                                         
+                                                                            
+                                                                   
+                                                                               
+                                                                            
+                                 
+        if (!self::configurationIsUsable($this->configStore)) {
             $this->unschedule();
             return;
         }
+                                                                           
+                                                                       
+                                                                      
         $pending = $this->countPendingPosts();
         if ($pending === 0) {
             $this->unschedule();
-            \delete_option(self::OPTION_BULK_INDEX_NEEDED);
+            self::clearDrainOwed();
             return;
         }
-        \update_option(self::OPTION_BULK_INDEX_NEEDED, "1", false);
+                                                                             
+                                                                              
+                                                                           
+                                                                                
+                                                  
+        self::requestDrain();
+        if (!\wp_next_scheduled(self::CRON_HOOK)) {
+            \wp_schedule_event(\time(), "sole_engine_every_minute", self::CRON_HOOK);
+        }
+    }
+
+       
+                                                                   
+      
+                                                                             
+                                                                             
+                                                                 
+                                                              
+      
+                                                                           
+                                                                               
+                                                  
+       
+    public static function requestDrain(): void {
+                                                                                
+                                                                         
+                                                                             
+                                                          
+        if (!self::drainIsOwed()) {
+            self::markDrainOwed();
+        }
+    }
+
+       
+                                                                         
+                                           
+      
+                                                                               
+                                                                             
+                                           
+       
+    private static function drainIsOwed(): bool {
+        $value = \get_option(self::OPTION_BULK_INDEX_NEEDED);
+        return \is_string($value) && $value !== "" && $value !== "0";
+    }
+
+       
+                                                                           
+      
+                                                                               
+                                                                                
+                                                                           
+                                                                                 
+                                                                              
+                                                  
+      
+                                                                              
+                                                                                 
+                                             
+       
+    private static function drainOwedSince(): ?int {
+        $value = \get_option(self::OPTION_BULK_INDEX_NEEDED);
+        if (!\is_string($value) || $value === "" || $value === "0" || $value === "1") {
+            return null;
+        }
+        $at = (int) $value;
+        return $at > 0 ? $at : null;
+    }
+
+    private static function markDrainOwed(): void {
+        \update_option(self::OPTION_BULK_INDEX_NEEDED, (string) \time(), true);
+    }
+
+       
+                                                                            
+      
+                                                                                
+                                            
+      
+                                                                               
+                                                                                
+                                                                               
+                         
+       
+    public static function configurationIsUsable(Config_StoreInterface $configStore): bool {
+        return $configStore->isSemanticEnabled()
+            && $configStore->getEndpoint() !== null
+            && $configStore->getUserKey() !== null;
+    }
+
+       
+                                                                              
+                                                                 
+                                                                      
+      
+                                                                         
+                                                                              
+                                                                              
+                                            
+      
+                                                                              
+                                                                               
+                                                                       
+                                                                             
+                                                                        
+      
+                                                                               
+                                                                                
+                                                                                
+      
+                                                                             
+                                                       
+                                                                            
+                                                                        
+                                                                               
+                                                                               
+                                                                           
+                                                     
+      
+                                                                          
+                                                                               
+                                                                               
+                                                                                
+                                                                              
+       
+       
+                                                                                
+      
+                                                                             
+                                                                               
+                                                        
+      
+                                                                               
+                                                                           
+                                                                             
+                                            
+                                                                          
+      
+                                                                                
+                                               
+      
+                                                                           
+                                                                               
+                                                                                
+                                                                                
+                                                       
+       
+    public static function recordPurgeLockoutOnce(Diagnostics_StoreInterface $diagnostics): void {
+        $successMark = $diagnostics->getLastSuccess() ?? "";
+        if (\get_option(self::OPTION_LOCKOUT_SEEN) === $successMark) {
+            return;
+        }
+        \update_option(self::OPTION_LOCKOUT_SEEN, $successMark, false);
+        $diagnostics->recordError(
+            "site_purging",
+            "the engine namespace is locked by a site purge; indexing is paused and resumes "
+                . "automatically once the lockout lifts",
+            \gmdate("c")
+        );
+    }
+
+    public static function seedBootOptions(): void {
+                                                                             
+                                                                             
+                                                                       
+                                                                        
+                                                                                
+                                                      
+          
+                                                                              
+                                                                               
+                                                                              
+                                                                               
+                                                                             
+                                                     
+          
+                                                                                
+                                                                               
+                                   
+        if (\get_option(self::OPTION_BULK_INDEX_NEEDED) === false) {
+            \update_option(self::OPTION_BULK_INDEX_NEEDED, "0", true);
+        }
+                                                                             
+                                                                              
+                                                          
+                                                                          
+                                                                               
+                                                                   
+                                                                        
+                                                                           
+                         
+        foreach (["sole_engine_semantic_enabled", "sole_engine_debug_mode", "sole_engine_user_key", "sole_engine_endpoint"] as $name) {
+            if (\get_option($name) === false) {
+                \update_option($name, "", true);
+            }
+        }
+    }
+
+    private static function clearDrainOwed(): void {
+        \update_option(self::OPTION_BULK_INDEX_NEEDED, "0", true);
+    }
+
+       
+                                                                             
+                                                                           
+       
+    private function readBatchOffset(): int {
+        $value = \get_option(self::OPTION_BATCH_OFFSET);
+        if (!\is_string($value) || $value === "") {
+            return 0;
+        }
+        $offset = (int) $value;
+        return $offset > 0 ? $offset : 0;
+    }
+
+    private function advanceBatchOffset(int $by): void {
+        if ($by < 1) {
+            return;
+        }
+        \update_option(self::OPTION_BATCH_OFFSET, (string) ($this->readBatchOffset() + $by), false);
+    }
+
+    private static function clearBatchOffset(): void {
+        \update_option(self::OPTION_BATCH_OFFSET, "0", false);
+    }
+
+       
+                                                                     
+      
+                                                                              
+                                                               
+                                                                                  
+                                                                              
+                                                                             
+                                                                            
+                              
+      
+                                                                                
+                                                                          
+                                                                          
+      
+                                                                                
+                                                                                
+                                                                             
+                                                                                
+                                                                           
+             
+      
+                                                                                
+                                                                     
+       
+    public static function requestUpgradeDrainOnce(Config_StoreInterface $configStore): void {
+        $state = \get_option(self::OPTION_DRAIN_MIGRATION);
+        if ($state === "1") {
+            return;
+        }
+        if ($state !== "0") {
+            \update_option(self::OPTION_DRAIN_MIGRATION, "0", true);
+        }
+        if (!self::configurationIsUsable($configStore)) {
+            return;
+        }
+        self::requestDrain();
+        \update_option(self::OPTION_DRAIN_MIGRATION, "1", true);
+    }
+
+       
+                                                                                 
+                                                                         
+             
+      
+                                                                       
+                                                                            
+                                                                             
+                                                                  
+                                                                              
+                                                                               
+      
+                                                                         
+                                                                              
+                                                                              
+      
+                                                                              
+                                                                             
+                                                                 
+       
+    public function armIfWorkRequested(): void {
+        self::arm($this->configStore);
+    }
+
+       
+                                                                  
+       
+    public static function armAfterDrainRequest(Config_StoreInterface $configStore): void {
+        self::arm($configStore);
+    }
+
+       
+                                                                    
+      
+                                                                        
+                                                                               
+                                                                                
+                                                                              
+                                                                            
+                  
+      
+                                                                           
+                                                          
+                                                                            
+                                             
+      
+                                                                          
+                                                                          
+                                                                               
+                                                                             
+                                                                         
+                 
+      
+                                                                        
+                                                                            
+                                                                             
+                                                                            
+                                                                               
+                                                                              
+                                                                               
+                                     
+                                                                             
+      
+                                                                            
+                                                                             
+                                                             
+       
+    private static function arm(Config_StoreInterface $configStore): void {
+                                                                             
+                                                  
+          
+                                                                       
+                                                                              
+                                                                               
+                                                                                 
+          
+                                                                             
+                                                                             
+                                                                           
+                                                                         
+                                                                              
+                                       
+        if (!self::configurationIsUsable($configStore)) {
+                                                                         
+                                                                         
+                                                                       
+                                 
+            $next = \wp_next_scheduled(self::CRON_HOOK);
+            if ($next !== false) {
+                \wp_unschedule_event($next, self::CRON_HOOK);
+            }
+            return;
+        }
+        if (!self::drainIsOwed()) {
+            return;
+        }
+                                                                  
+                                                                          
+                                                                               
+                                                                               
+                                                                           
+                                                                              
+                                                                           
+                                                                             
+                                         
         if (!\wp_next_scheduled(self::CRON_HOOK)) {
             \wp_schedule_event(\time(), "sole_engine_every_minute", self::CRON_HOOK);
         }
@@ -586,25 +1196,62 @@ final class Indexing_BulkIndexer {
                                                                           
                                           
       
-                                                                              
-                                                                            
-                                                                          
+                                                                                
+                                                                                  
+                                                                                
                                                                          
+                                                           
       
                                                                            
                                                                        
                                                                                
                                                
       
-                                                                         
-                                                        
+                                                                            
+                                                                             
+                                                                               
+                                                                       
+      
+                                                                                
+                                                                               
+                                                                              
+                            
        
-    public function reindexAll(): int {
-        if (!$this->configStore->isSemanticEnabled()) {
-            return 0;
+    public function reindexAll(): ?int {
+                                                                              
+                                                                              
+                                                                               
+                                                                           
+                                                                        
+                                                                        
+                                                                             
+                
+        if (!self::configurationIsUsable($this->configStore)) {
+            return null;
         }
-        $this->processor->removeAllHashes();
+                                                                                
+                                                                        
+                                                                        
+                                                                                 
+                                                                            
+                                                                       
+                    
+        if (!$this->processor->removeAllHashes()) {
+            $this->recordError(
+                "reindex_clear_failed",
+                "reindexAll: the corpus receipt clear failed; no reindex was queued"
+            );
+            return null;
+        }
         $this->maybeSchedule();
+                                                                               
+                                                                              
+                                                                                    
+                                                                            
+                                                                      
+                                                                            
+                                                                             
+                                      
         return $this->countPendingPosts();
     }
 
@@ -624,46 +1271,183 @@ final class Indexing_BulkIndexer {
                                                            
        
     public function processBatch(): int {
-        if (!$this->configStore->isSemanticEnabled()) {
+                                                                          
+                                                                             
+                                                                            
+                                                                            
+                                                                       
+                                                                             
+                                                    
+          
+                                                                               
+                                                                            
+                                                                               
+                                                                             
+                     
+        if (!self::configurationIsUsable($this->configStore)) {
+            $this->unschedule();
             return 0;
         }
-        $posts = $this->getUnindexedPosts(self::BATCH_SIZE);
+                                                                            
+                                                                            
+                                                                           
+                                                                            
+                                                                         
+                                                                        
+                                                          
+        $offset = $this->readBatchOffset();
+        $posts = $this->getUnindexedPosts(self::BATCH_SIZE, $offset);
+        if (\count($posts) === 0 && $offset > 0) {
+                                                                             
+            self::clearBatchOffset();
+            $posts = $this->getUnindexedPosts(self::BATCH_SIZE, 0);
+        }
         if (\count($posts) === 0) {
             $this->unschedule();
-            \delete_option(self::OPTION_BULK_INDEX_NEEDED);
+            self::clearDrainOwed();
+            self::clearBatchOffset();
             return 0;
         }
         $processed = 0;
+        $failed = 0;
+        $consecutiveFailures = 0;
+        $purging = false;
         foreach ($posts as $post) {
             $hash = $this->processor->computeContentHash($post);
             $chunks = $this->processor->buildChunkPayload($post, $hash);
             if (\count($chunks) === 0) {
                 $this->processor->storeHash($post->ID, $hash);
                 $processed++;
+                                                                            
+                                                                             
+                                                                 
+                $consecutiveFailures = 0;
                 continue;
             }
             $result = $this->client->indexChunks($chunks);
-            if ($result["error"] !== null) {
-                $this->recordError($result["error"], "indexing: bulk post " . $post->ID . " (" . $post->post_type . ") failed: " . $result["error"]);
+            if ($result["error"] === "site_purging") {
+                                                                             
+                                                                           
+                                                                                
+                                                                              
+                                                                     
+                                                                               
+                                                               
+                  
+                                                                     
+                                                                             
+                                                
+                self::recordPurgeLockoutOnce($this->diagnostics);
+
+                                                                                
+                                                                             
+                                                                                  
+                                                                                
+                                                                            
+                                                                               
+                                                                        
+                $purging = true;
                 break;
             }
+            if ($result["error"] !== null) {
+                $this->recordError($result["error"], "indexing: bulk post " . $post->ID . " (" . $post->post_type . ") failed: " . $result["error"]);
+                $failed++;
+                $consecutiveFailures++;
+                                                                                 
+                                                                              
+                                                                               
+                                                                                  
+                if ($consecutiveFailures >= self::BATCH_CONSECUTIVE_FAILURE_LIMIT) {
+                    break;
+                }
+                continue;
+            }
+            $consecutiveFailures = 0;
             $this->processor->storeHash($post->ID, $hash);
             $this->recordSuccess();
             $processed++;
         }
-        \update_option(self::OPTION_LAST_BATCH_RUN, (string) \time(), false);
-        if ($processed >= \count($posts)) {
+                                                                               
+                                                                      
+                         
+        if ($processed > 0) {
+                                                                        
+                                                                         
+                                                                             
+                                  
+              
+                                                                           
+                                               
+                                                                            
+                                                                               
+                                                                             
+                                                                               
+                                                                  
+            \update_option(self::OPTION_LAST_BATCH_RUN, (string) \time(), false);
+            self::clearBatchOffset();
+        } else {
+                                                                           
+                                                                               
+                                                                                 
+            self::advanceBatchOffset($processed + $failed);
+        }
+                                                                              
+                                                                              
+                                                                                
+                             
+                                                                               
+                                                                              
+                                                         
+          
+                                                                                
+                                                                                
+                                                                            
+                                                                             
+                                                                                
+                                                       
+        if (!$purging && ($processed + $failed) >= \count($posts)) {
+                                                                             
+                                                                         
+                                                                              
+                                                                               
+                                                                                 
+                                                                          
+                                                                               
+                                                
+                                                                    
             $remaining = $this->countPendingPosts();
             if ($remaining === 0) {
                 $this->unschedule();
-                \delete_option(self::OPTION_BULK_INDEX_NEEDED);
+                self::clearDrainOwed();
+                self::clearBatchOffset();
             }
         }
         return $processed;
     }
 
-    public function countPendingPosts(): int {
+       
+                                                                                 
+                                                                            
+                                                                               
+                                          
+       
+    public function anyReceiptSurvives(): bool {
+        return !$this->processor->removeAllHashesWasEffective();
+    }
+
+    public function countPendingPosts(): ?int {
         global $wpdb;
+                                                                              
+                                                                          
+                                                                              
+                                                                            
+                                                                                
+                                                                           
+                                                                       
+                                                                       
+        if (!Core_Wpdb::isAskable($wpdb)) {
+            return null;
+        }
         $publicTypes = $this->getPublicPostTypes();
         if (\count($publicTypes) === 0) {
             return 0;
@@ -678,21 +1462,56 @@ final class Indexing_BulkIndexer {
              AND pm.meta_value IS NULL",
             \array_merge([$metaKey], $publicTypes)
         );
-        return (int) $wpdb->get_var($sql);
+                                                                              
+                                                                                
+                                                                             
+                                                                             
+                                                                                 
+                                                                              
+                                                                    
+        if (!\is_string($sql)) {
+            return null;
+        }
+        $count = $wpdb->get_var($sql);
+        if ($count === null) {
+            return null;
+        }
+        return (int) $count;
     }
 
     public function isCronStale(): bool {
-        $needed = \get_option(self::OPTION_BULK_INDEX_NEEDED);
-        if ($needed !== "1") {
+                                                                            
+                                                                             
+                                                                               
+                                          
+        if (!self::drainIsOwed()) {
             return false;
         }
+                                                                            
+                                                                          
+                                             
         $pending = $this->countPendingPosts();
         if ($pending === 0) {
             return false;
         }
         $lastRun = \get_option(self::OPTION_LAST_BATCH_RUN);
         if (!\is_string($lastRun) || $lastRun === "") {
-            return true;
+                                                                             
+                                                                               
+                                                                                 
+                                                                            
+                                                                           
+                                             
+              
+                                                                               
+                                                                               
+                                                                              
+                                    
+            $owedSince = self::drainOwedSince();
+            if ($owedSince === null) {
+                return true;
+            }
+            return (\time() - $owedSince) > self::STALE_THRESHOLD_SECONDS;
         }
         return (\time() - (int) $lastRun) > self::STALE_THRESHOLD_SECONDS;
     }
@@ -716,7 +1535,7 @@ final class Indexing_BulkIndexer {
        
                          
        
-    private function getUnindexedPosts(int $limit): array {
+    private function getUnindexedPosts(int $limit, int $offset = 0): array {
         $publicTypes = $this->getPublicPostTypes();
         if (\count($publicTypes) === 0) {
             return [];
@@ -725,6 +1544,7 @@ final class Indexing_BulkIndexer {
             "post_type" => $publicTypes,
             "post_status" => "publish",
             "posts_per_page" => $limit,
+            "offset" => $offset,
             "meta_query" => [
                 [
                     "key" => Indexing_ContentProcessor::META_INDEXED_HASH,
@@ -791,7 +1611,26 @@ final class Indexing_ReindexPoller {
                                                 
        
     public function processPending(): int {
-        if (!$this->configStore->isSemanticEnabled()) {
+                                                                         
+                                                                         
+                                                                            
+                                                                               
+                                                                              
+                                                                            
+          
+                                                                           
+                                                                                
+                                                                              
+                                                                  
+          
+                                                                             
+                                                                           
+                                                                             
+                                                                              
+                                                                               
+                                                                           
+        if (!Indexing_BulkIndexer::configurationIsUsable($this->configStore)) {
+            $this->unschedule();
             return 0;
         }
         $allEntities = [];
@@ -845,7 +1684,20 @@ final class Indexing_ReindexPoller {
             $processed++;
             $post = \function_exists("get_post") ? \get_post($entityId) : null;
             if (!($post instanceof \WP_Post) || $post->post_status !== "publish" || !$this->isPublicPostType($post->post_type)) {
-                $deleteResult = $this->client->deleteBySelectors([["source_type" => "wp_post", "entity_id" => $entityId]]);
+                                                                      
+                                                                        
+                                                                      
+                                                                           
+                                                                            
+                                                                               
+                                                              
+                                                                           
+                                                                               
+                                                                              
+                                                                               
+                $deleteResult = $this->client->deleteBySelectors(
+                    Indexing_ContentProcessor::deleteSelectorsFor($entityId)
+                );
                 if ($deleteResult["error"] !== null) {
                     $this->recordError(
                         $deleteResult["error"],
@@ -862,7 +1714,16 @@ final class Indexing_ReindexPoller {
             }
             $result = $this->client->indexChunks($chunks);
             if ($result["error"] !== null) {
-                $this->recordError($result["error"], "reindex_poll: post " . $entityId . " reindex failed: " . $result["error"]);
+                if ($result["error"] === "site_purging") {
+                                                                            
+                                                                                
+                                                                                 
+                                                                             
+                                                                
+                    Indexing_BulkIndexer::recordPurgeLockoutOnce($this->diagnostics);
+                } else {
+                    $this->recordError($result["error"], "reindex_poll: post " . $entityId . " reindex failed: " . $result["error"]);
+                }
                 continue;
             }
             $this->processor->storeHash($post->ID, $hash);
@@ -886,7 +1747,12 @@ final class Indexing_ReindexPoller {
     }
 
     public function maybeSchedule(): void {
-        if (!$this->configStore->isSemanticEnabled()) {
+                                                                               
+                                                                            
+                                                                       
+                                                                           
+                                                          
+        if (!Indexing_BulkIndexer::configurationIsUsable($this->configStore)) {
             $this->unschedule();
             return;
         }
@@ -990,7 +1856,15 @@ final class Indexing_SpacePoller {
                                                              
        
     public function processPoll(): int {
-        if (!$this->configStore->isSemanticEnabled()) {
+                                                                            
+                                                                             
+                                                                                 
+                                                                              
+                                                                            
+                                                                               
+                                                                        
+                     
+        if (!Indexing_BulkIndexer::configurationIsUsable($this->configStore)) {
             return 0;
         }
         $space = $this->client->fetchSpace();
@@ -1026,6 +1900,32 @@ final class Indexing_SpacePoller {
 
                                                                                
         $pending = $this->bulkIndexer->reindexAll();
+        if ($pending === null) {
+                                                                      
+              
+                                                                          
+                                                                               
+                                                                                 
+                                                                                
+                                                                             
+                                                                              
+                                                                               
+                                                   
+              
+                                                                                
+                                  
+            $cleared = !$this->bulkIndexer->anyReceiptSurvives();
+            $this->recordError(
+                $cleared ? "space_reindex_count_unreadable" : "space_reindex_refused",
+                $cleared
+                    ? "space_poll: the corpus WAS cleared and the drain IS armed; the queue depth "
+                        . "could not be read, so the baseline is not advanced and the next poll "
+                        . "will confirm"
+                    : "space_poll: space changed but the reindex did not happen; baseline not "
+                        . "advanced, will retry next poll"
+            );
+            return 0;
+        }
                                                                               
                                                                                  
                                                                                 
@@ -1033,7 +1933,18 @@ final class Indexing_SpacePoller {
                                                                                    
                                                                                  
                                                                                
-        if (!$this->isSemanticEnabledAfterReindex()) {
+        if (!$this->configurationStillUsableAfterReindex()) {
+                                                                             
+                                                                                 
+                                                                               
+                                                                               
+                                                                               
+                                                           
+            $this->recordError(
+                "space_reindex_abandoned",
+                "space_poll: the configuration became unusable after the reindex was queued; "
+                    . "baseline not advanced, will retry next poll"
+            );
             return 0;
         }
                                                                                  
@@ -1058,12 +1969,36 @@ final class Indexing_SpacePoller {
         return 1;
     }
 
-    private function isSemanticEnabledAfterReindex(): bool {
-        return $this->configStore->isSemanticEnabled();
+       
+                                                                          
+      
+                                                                              
+                                                                                 
+                                                                    
+                                                                             
+                                                                     
+                                                                             
+                                                                           
+                                                           
+      
+                                                                              
+                                                                               
+      
+                                                                                 
+                                                                              
+                                                                          
+       
+    private function configurationStillUsableAfterReindex(): bool {
+        return Indexing_BulkIndexer::configurationIsUsable($this->configStore);
     }
 
     public function maybeSchedule(): void {
-        if (!$this->configStore->isSemanticEnabled()) {
+                                                                               
+                                                                            
+                                                                       
+                                                                           
+                                                          
+        if (!Indexing_BulkIndexer::configurationIsUsable($this->configStore)) {
             $this->unschedule();
             return;
         }
@@ -1121,7 +2056,6 @@ final class Indexing_SpacePoller {
                                                               
                                                                
                                                                        
-         
    
 final class Indexing_SearchHitResolver implements Indexing_SearchHitResolverInterface {
     private Indexing_ContentProcessor $processor;
@@ -1165,7 +2099,33 @@ final class Indexing_SearchHitResolver implements Indexing_SearchHitResolverInte
                                                                         
    
 final class Routines_Indexing implements Routines_RoutineInterface {
+       
+                                                            
+      
+                                                                       
+                                                                             
+                                                                       
+                                                                               
+                                                                               
+                                                                           
+                                       
+      
+                                                                               
+                                                
+       
+    private static function pendingForDisplay(?int $count): string {
+        return $count === null ? "unknown" : (string) $count;
+    }
+
     public function execute(): void {
+                                                                               
+                                                                             
+                                                                           
+                                                                                
+                                                                               
+                                                                 
+        Indexing_BulkIndexer::seedBootOptions();
+
         $configFactory = new Config_Factory();
         $configStore = $configFactory->makeStore();
 
@@ -1185,6 +2145,22 @@ final class Routines_Indexing implements Routines_RoutineInterface {
             if ($nextSpace !== false) {
                 \wp_unschedule_event($nextSpace, Indexing_SpacePoller::CRON_HOOK);
             }
+
+                                                                          
+                                                                                
+                                                                               
+                                                                            
+                                                                               
+                                                                            
+                                            
+            \add_action("wp_ajax_sole_engine_bulk_index_trigger", function (): void {
+                if (!\current_user_can("manage_options")) {
+                    \wp_send_json_error(["error" => "forbidden"], 403);
+                    return;
+                }
+                \check_ajax_referer("sole_engine_diagnostics", "_wpnonce");
+                \wp_send_json_error(["error" => "config_missing"]);
+            });
             return;
         }
 
@@ -1230,14 +2206,37 @@ final class Routines_Indexing implements Routines_RoutineInterface {
         });
 
                                             
-        \add_action("wp_ajax_sole_engine_bulk_index_trigger", function () use ($bulkIndexer): void {
+        \add_action("wp_ajax_sole_engine_bulk_index_trigger", function () use ($bulkIndexer, $configStore): void {
             if (!\current_user_can("manage_options")) {
                 \wp_send_json_error(["error" => "forbidden"], 403);
                 return;
             }
             \check_ajax_referer("sole_engine_diagnostics", "_wpnonce");
+                                                                                
+                                                                               
+                                                                           
+                                                                              
+                                                                  
+                                                                           
+                                                                             
+                                                                       
+              
+                                                                           
+                                       
+                                                                          
+                                                                             
+                                                                              
+                                       
+            if (!Indexing_BulkIndexer::configurationIsUsable($configStore)) {
+                \wp_send_json_error([
+                    "error" => "config_missing",
+                                                                                    
+                    "pending" => self::pendingForDisplay($bulkIndexer->countPendingPosts()),
+                ]);
+                return;
+            }
             $processed = $bulkIndexer->processBatch();
-            $pending = $bulkIndexer->countPendingPosts();
+            $pending = self::pendingForDisplay($bulkIndexer->countPendingPosts());
             \wp_send_json_success([
                 "processed" => $processed,
                 "pending" => $pending,
@@ -1252,7 +2251,7 @@ final class Routines_Indexing implements Routines_RoutineInterface {
             }
             \check_ajax_referer("sole_engine_diagnostics", "_wpnonce");
             \wp_send_json_success([
-                "pending" => $bulkIndexer->countPendingPosts(),
+                "pending" => self::pendingForDisplay($bulkIndexer->countPendingPosts()),
                 "last_batch_run" => $bulkIndexer->getLastBatchRun(),
                 "cron_stale" => $bulkIndexer->isCronStale(),
             ]);
@@ -1268,6 +2267,66 @@ final class Routines_Indexing implements Routines_RoutineInterface {
                                                                            
                                                                
         $spacePoller = new Indexing_SpacePoller($bulkClient, $bulkIndexer, $configStore, $diagnostics);
+
+                                                                                
+          
+                                                                              
+                                                                               
+                                                                             
+          
+                                                                               
+                                                                              
+                                                                              
+                                                                      
+                                                                              
+                                                                             
+                                                                              
+                                              
+                                                                          
+                                                                          
+                                                                              
+                                                                          
+                                                                            
+                                                                          
+                                                                               
+          
+                                                                             
+                                            
+        Indexing_BulkIndexer::requestUpgradeDrainOnce($configStore);
+        $bulkIndexer->armIfWorkRequested();
+
+                                                                       
+                                        
+          
+                                                                                
+                                                       
+                                                                             
+                                                                             
+                                                                             
+                                                                           
+                                                           
+                                                                             
+                                                                                 
+                                                                              
+                                                                          
+                                                                            
+                                                                              
+                                                          
+        $spacePoller->maybeSchedule();
+
+                                                                                
+                                                                      
+                                                                          
+                                                                          
+                                                                               
+                                                                             
+                                                   
+        if (!Indexing_BulkIndexer::configurationIsUsable($configStore)) {
+            $nextReindexPoll = \wp_next_scheduled(Indexing_ReindexPoller::CRON_HOOK);
+            if ($nextReindexPoll !== false) {
+                \wp_unschedule_event($nextReindexPoll, Indexing_ReindexPoller::CRON_HOOK);
+            }
+        }
 
                                                                                
                                                                                  
@@ -1296,13 +2355,42 @@ final class Routines_Indexing implements Routines_RoutineInterface {
                                                                           
                                                                            
                                   
-        \add_action("wp_ajax_sole_engine_reindex_all_trigger", function () use ($bulkIndexer): void {
+        \add_action("wp_ajax_sole_engine_reindex_all_trigger", function () use ($bulkIndexer, $configStore): void {
             if (!\current_user_can("manage_options")) {
                 \wp_send_json_error(["error" => "forbidden"], 403);
                 return;
             }
             \check_ajax_referer("sole_engine_diagnostics", "_wpnonce");
+                                                                               
+              
+                                                                                
+                                                                            
+                                                                              
+                                                    
+                                                                                  
+                                                                                 
+                                                                              
+                                                                           
+                             
+            if (!Indexing_BulkIndexer::configurationIsUsable($configStore)) {
+                \wp_send_json_error(["error" => "reindex_refused"]);
+                return;
+            }
             $pending = $bulkIndexer->reindexAll();
+            if ($pending === null) {
+                                                                               
+                                                                                 
+                                                                            
+                if ($bulkIndexer->anyReceiptSurvives()) {
+                    \wp_send_json_error(["error" => "reindex_clear_failed"]);
+                    return;
+                }
+                \wp_send_json_success([
+                    "pending" => self::pendingForDisplay(null),
+                    "queued" => true,
+                ]);
+                return;
+            }
             \wp_send_json_success([
                 "pending" => $pending,
             ]);

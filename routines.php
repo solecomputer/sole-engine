@@ -65,8 +65,6 @@ interface Routines_TtlPostureCheckInterface {
                                                                             
                                                                              
   
-                                                                             
-                                                                            
                                                                               
                                                                                
 final class Routines_AccountStatusReading {
@@ -205,10 +203,8 @@ final class Routines_CredentialStatusReading {
     }
 }
 
-                                                                             
-                                                                            
-                                                                       
-                                              
+                                                                          
+                                                                                
 final class Routines_TtlPostureCheck implements Routines_TtlPostureCheckInterface {
                                                                               
                                                                
@@ -509,7 +505,16 @@ final class Routines_AdminDiagnostics implements Routines_RoutineInterface {
             $decoded = $this->decodeJson($response);
             if ($decoded === null) {
                 \wp_send_json_error([
-                    "error" => "api_response_invalid",
+                    "error" => $response->getError() !== null ? "network_error" : "api_response_invalid",
+                    "summary" => Routines_DiagnosticsSummary::FALLBACK,
+                ]);
+                return;
+            }
+            if ($response->getStatus() < 200 || $response->getStatus() >= 300) {
+                $errorCode = $this->readErrorCode($decoded);
+                \wp_send_json_error([
+                    "error" => $errorCode,
+                    "message" => $this->diagnosticErrorMessage($errorCode),
                     "summary" => Routines_DiagnosticsSummary::FALLBACK,
                 ]);
                 return;
@@ -551,8 +556,10 @@ final class Routines_AdminDiagnostics implements Routines_RoutineInterface {
             $response = $client->postJson($url, $payload);
             $decoded = $this->decodeJson($response);
             if ($decoded === null) {
+                $errorCode = $response->getError() !== null ? "network_error" : "api_response_invalid";
                 \wp_send_json_error([
-                    "error" => "api_response_invalid",
+                    "error" => $errorCode,
+                    "message" => $this->diagnosticErrorMessage($errorCode),
                     "summary" => Routines_DiagnosticsSummary::FALLBACK,
                 ]);
                 return;
@@ -566,6 +573,7 @@ final class Routines_AdminDiagnostics implements Routines_RoutineInterface {
                 }
                 \wp_send_json_error([
                     "error" => $reading["error"],
+                    "message" => $this->diagnosticErrorMessage($reading["error"]),
                     "summary" => $this->readAccountSummary(false, $reading["error"]),
                     ...Routines_QuotaPresentation::fromQuota([], false),
                 ]);
@@ -614,31 +622,77 @@ final class Routines_AdminDiagnostics implements Routines_RoutineInterface {
                 \wp_send_json_error(["error" => "network_error"]);
                 return;
             }
-            if ($response->getStatus() < 200 || $response->getStatus() >= 300) {
+                                                                                
+                                                                            
+                                                                              
+                                              
+            $decoded = \json_decode($response->getBody(), true);
+            $alreadyPurging = false;
+            if (\is_array($decoded)) {
+                $envelopeCode = isset($decoded["error"]["code"]) && \is_string($decoded["error"]["code"])
+                    ? $decoded["error"]["code"]
+                    : null;
+                if ($envelopeCode === "site_purging") {
+                    $decoded = ["was_accepted" => true, "already_purging" => true];
+                    $alreadyPurging = true;
+                }
+            }
+            if (!$alreadyPurging && ($response->getStatus() < 200 || $response->getStatus() >= 300)) {
+                $envelope = \is_array($decoded) && isset($decoded["error"]["code"])
+                    && \is_string($decoded["error"]["code"])
+                        ? $decoded["error"]["code"]
+                        : "api_error";
                 \wp_send_json_error([
-                    "error" => "api_error",
+                    "error" => $envelope,
                     "status" => $response->getStatus()
                 ]);
                 return;
             }
-            $decoded = \json_decode($response->getBody(), true);
             if (!\is_array($decoded)) {
                 \wp_send_json_error(["error" => "api_response_invalid"]);
                 return;
             }
             if (isset($decoded["was_accepted"]) && $decoded["was_accepted"] === true) {
-                                                                         
-                                                                         
                                                                             
-                                                                        
-                                                                        
+                                                                           
+                                                                
                 $this->clearEngineTransients();
-                if (\function_exists("delete_post_meta_by_key")) {
-                    \delete_post_meta_by_key(Indexing_ContentProcessor::META_INDEXED_HASH);
+                                                                              
+                                                                            
+                $cleared = (new Indexing_ContentProcessor())->removeAllHashes();
+                Indexing_BulkIndexer::requestDrain();
+                Indexing_BulkIndexer::armAfterDrainRequest($store);
+                if (!$cleared) {
+                    (new Diagnostics_Factory())->makeStore()->recordError(
+                        "purge_receipts_not_cleared",
+                        "site purge: the remote namespace was erased but the local indexed-hash "
+                            . "receipts could not be cleared; the corpus will read as indexed until "
+                            . "they are. Press Reindex everything.",
+                        \gmdate("c")
+                    );
+                    \wp_send_json_error([
+                        "error" => "purge_receipts_not_cleared",
+                        "message" => "The remote site data was purged, but this site's "
+                            . "indexed-hash metadata could NOT be cleared. Until it is, the "
+                            . "plugin will treat the erased corpus as already indexed. Use "
+                            . "\"Reindex everything\" to reconcile.",
+                    ]);
+                    return;
                 }
-                \wp_send_json_success([
-                    "message" => "Site data purge initiated. The site namespace is now locked until purge completes. Local cache and indexed-hash metadata cleared."
-                ]);
+                                                                            
+                                                                                
+                                     
+                $purgeMessage = "Site data purge initiated. The site namespace is now locked "
+                    . "until purge completes. Indexed-hash metadata cleared.";
+                if (\function_exists("wp_using_ext_object_cache") && \wp_using_ext_object_cache()) {
+                    $purgeMessage .= " (External object cache detected — cached engine replies "
+                        . "and dedup entries are stored outside the database, could not be "
+                        . "enumerated, and will expire via TTL within 24 hours. Until then this "
+                        . "site may serve pre-purge answers.)";
+                } else {
+                    $purgeMessage .= " Local cache cleared.";
+                }
+                \wp_send_json_success(["message" => $purgeMessage]);
                 return;
             }
             $errorCode = isset($decoded["error"]["code"]) && \is_string($decoded["error"]["code"])
@@ -854,11 +908,26 @@ final class Routines_AdminDiagnostics implements Routines_RoutineInterface {
         if ($response->getError() !== null) {
             return null;
         }
-        if ($response->getStatus() < 200 || $response->getStatus() >= 300) {
-            return null;
-        }
         $decoded = \json_decode($response->getBody(), true);
         return \is_array($decoded) ? $decoded : null;
+    }
+
+                                              
+    private function readErrorCode(array $decoded): string {
+        $code = $decoded["error"]["code"] ?? null;
+        return \is_string($code) && $code !== "" ? $code : "api_response_invalid";
+    }
+
+    private function diagnosticErrorMessage(string $code): string {
+        return match ($code) {
+            "user_key_invalid" => "The saved Engine key was rejected. Replace it and verify again.",
+            "quota_exceeded" => "Engine quota has been reached. Wait for reset or upgrade the account.",
+            "network_error" => "The Engine could not be reached. Check connectivity and the endpoint.",
+            "account_disabled" => "The Engine account is disabled. Contact SOLE support.",
+            "rate_limited" => "The Engine is receiving too many requests. Wait and try again.",
+            "engine_internal", "provider_error" => "The Engine could not complete the check. Try again shortly.",
+            default => "The Engine returned a malformed response. Check connectivity and the endpoint.",
+        };
     }
 
                                                                              
@@ -908,7 +977,7 @@ final class Routines_AdminSettings implements Routines_RoutineInterface {
     private const MENU_SLUG = SOLE_ENGINE_ADMIN_MENU_SLUG;
     private const SETTINGS_GROUP = "sole_engine_wp_settings_group";
     private const SETTINGS_PAGE = "sole_engine_wp_settings_page";
-    private const ADMIN_ASSET_VERSION = "1.0.0";
+    private const ADMIN_ASSET_VERSION = "1.0.1";
 
     public function execute(): void {
         \add_action("admin_init", function (): void {
@@ -1448,7 +1517,11 @@ final class Routines_AdminSettings implements Routines_RoutineInterface {
         $showContentIndex = !($semanticEnabled === "0");
         if ($showContentIndex) {
             $bulkIndexer = $this->makeBulkIndexer();
+                                                                           
+                                                                             
+                                                                               
             $pendingCount = $bulkIndexer->countPendingPosts();
+            $pendingDisplay = $pendingCount === null ? "unknown" : (string) $pendingCount;
             $lastBatchRun = $bulkIndexer->getLastBatchRun();
             $cronStale = $bulkIndexer->isCronStale();
             $lastRunDisplay = $lastBatchRun !== null ? \gmdate("Y-m-d H:i:s", (int) $lastBatchRun) . " UTC" : "Never";
@@ -1465,7 +1538,7 @@ final class Routines_AdminSettings implements Routines_RoutineInterface {
 
             echo "<h3 style=\"margin-top:16px;\">Content Index</h3>";
             echo "<table class=\"widefat striped\" style=\"max-width:500px;\">";
-            echo "<tr><td>Posts pending indexing</td><td id=\"sole_engine_index_pending\">" . \esc_html((string) $pendingCount) . "</td></tr>";
+            echo "<tr><td>Posts pending indexing</td><td id=\"sole_engine_index_pending\">" . \esc_html($pendingDisplay) . "</td></tr>";
             echo "<tr><td>Last batch run</td><td id=\"sole_engine_index_last_run\">" . \esc_html($lastRunDisplay) . "</td></tr>";
             echo "<tr><td>Last reindex poll</td><td>" . \esc_html($lastReindexDisplay) . "</td></tr>";
             echo "<tr><td>Last space poll</td><td>" . \esc_html($lastSpaceDisplay) . "</td></tr>";

@@ -38,7 +38,7 @@ require_once __DIR__ . "/contracts.php";
                                                                              
           
                                                                              
-final class Http_Client implements Http_ClientInterface {
+final class Http_Client implements Http_NoRedirectClientInterface {
     private int $timeoutSeconds;
 
     public function __construct(int $timeoutSeconds) {
@@ -68,6 +68,14 @@ final class Http_Client implements Http_ClientInterface {
     }
 
     public function postJson(string $url, array $payload): Http_ResponseInterface {
+        return $this->sendJson($url, $payload, false);
+    }
+
+    public function postJsonNoRedirect(string $url, array $payload): Http_ResponseInterface {
+        return $this->sendJson($url, $payload, true);
+    }
+
+    private function sendJson(string $url, array $payload, bool $noRedirect): Http_ResponseInterface {
         if (!\function_exists("wp_remote_post")) {
             return new Http_Response(0, "", "network_error");
         }
@@ -78,6 +86,9 @@ final class Http_Client implements Http_ClientInterface {
             ],
             "body" => \wp_json_encode($payload)
         ];
+        if ($noRedirect) {
+            $args["redirection"] = 0;
+        }
         $response = \wp_remote_post($url, $args);
         if (\is_wp_error($response)) {
             return new Http_Response(0, "", "network_error: " . $response->get_error_message());

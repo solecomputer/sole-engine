@@ -46,7 +46,7 @@
   var btn=document.getElementById('sole_engine_reset_caller_credits');
   if(btn){
     btn.addEventListener('click',function(){
-      if(!confirm('Reset all per-caller credit usage data?'))return;
+      if(!confirm('Reset all local per-caller usage records?'))return;
       btn.disabled=true;
       btn.textContent='Resetting...';
       var nonce=document.getElementById('sole_engine_diagnostics_nonce');
@@ -105,7 +105,7 @@
             var diagNonceEl = document.getElementById('sole_engine_diagnostics_nonce');
             var diagNonce = diagNonceEl ? diagNonceEl.value : '';
 
-            var postAjax = function(action, onDone) {
+            var postAjax = function(action, onDone, fields) {
               var xhr = new XMLHttpRequest();
               xhr.open('POST', ajaxUrl, true);
               xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8');
@@ -124,7 +124,11 @@
                   onDone(false, null);
                 }
               };
-              xhr.send('action=' + encodeURIComponent(action) + '&_wpnonce=' + encodeURIComponent(diagNonce));
+              var body = 'action=' + encodeURIComponent(action) + '&_wpnonce=' + encodeURIComponent(diagNonce);
+              Object.keys(fields || {}).forEach(function(name) {
+                body += '&' + encodeURIComponent(name) + '=' + encodeURIComponent(fields[name]);
+              });
+              xhr.send(body);
             };
 
             var readField = function(id, value) {
@@ -143,12 +147,53 @@
               }
             };
 
-            var applyQuotaDisplay = function(data) {
-              if (!data || typeof data.quota_display !== 'string' || typeof data.quota_percent_display !== 'string') {
+            var applyNotice = function(notice) {
+              var node = document.getElementById('sole_engine_notice');
+              if (!notice) {
+                if (node) {
+                  node.parentNode.removeChild(node);
+                }
                 return;
               }
-              readField('sole_engine_quota_used', data.quota_display);
-              readField('sole_engine_quota_usage', data.quota_percent_display);
+              if (!node) {
+                var heading = document.querySelector('.wrap h1');
+                if (!heading) {
+                  return;
+                }
+                node = document.createElement('div');
+                node.id = 'sole_engine_notice';
+                node.appendChild(document.createElement('p'));
+                heading.parentNode.insertBefore(node, heading.nextSibling);
+              }
+              node.className = 'notice notice-' + notice.level;
+              node.querySelector('p').textContent = notice.text;
+            };
+
+            var applyReading = function(reading) {
+              Object.keys(reading.fields).forEach(function(id) {
+                readField(id, reading.fields[id]);
+              });
+              applyNotice(reading.notice);
+            };
+
+            var accountChecks = 0;
+            var checkAccount = function(onDone) {
+              accountChecks += 1;
+              var thisCheck = accountChecks;
+              postAjax('sole_engine_account_status', function(ok, payload) {
+                if (thisCheck !== accountChecks) {
+                  return;
+                }
+                var data = ok && payload && payload.data ? payload.data : null;
+                if (data && data.reading) {
+                  applyReading(data.reading);
+                } else {
+                  readField('sole_engine_account_status', 'error');
+                  readField('sole_engine_account_checked_at', 'error');
+                  applySummary(null);
+                }
+                onDone(!!(ok && payload && payload.success), data);
+              });
             };
 
             if (healthButton) {
@@ -171,54 +216,24 @@
             if (accountButton) {
               accountButton.addEventListener('click', function() {
                 accountButton.disabled = true;
-                postAjax('sole_engine_account_status', function(ok, payload) {
+                checkAccount(function(accepted, data) {
                   accountButton.disabled = false;
-                  if (!ok || !payload || !payload.success) {
-                    var errorCode = payload && payload.data ? payload.data.error : '';
-                    if (errorCode === 'user_key_invalid') {
-                      readField('sole_engine_account_status', 'unavailable — saved key invalid');
-                      readField('sole_engine_account_checked_at', 'just now');
-                      applyQuotaDisplay(payload.data);
-                      if (accountResult) {
-                        accountResult.textContent = 'Replace the saved user key with a valid key from your SOLE account, then verify it again.';
-                      }
-                    } else {
-                      readField('sole_engine_account_status', 'error');
-                      readField('sole_engine_account_checked_at', 'error');
-                      if (accountResult) {
-                        accountResult.textContent = payload && payload.data && payload.data.message
-                          ? payload.data.message
-                          : 'Account check failed.';
-                      }
-                    }
-                    applySummary(payload);
+                  if (!accountResult) {
                     return;
                   }
-                  if (accountResult) accountResult.textContent = 'Saved key accepted by API.';
-                  readField('sole_engine_account_status', payload.data.status || 'unknown');
-                  readField('sole_engine_account_checked_at', payload.data.timestamp || 'unknown');
-                  applyQuotaDisplay(payload.data);
-                  applySummary(payload);
+                  if (accepted) {
+                    accountResult.textContent = 'Saved key accepted by API.';
+                  } else if (data && data.error === 'user_key_invalid') {
+                    accountResult.textContent = 'Replace the saved user key with a valid key from your SOLE account, then verify it again.';
+                  } else {
+                    accountResult.textContent = data && data.message ? data.message : 'Account check failed.';
+                  }
                 });
               });
             }
 
             if (accountButton) {
-              postAjax('sole_engine_account_status', function(ok, payload) {
-                if (!ok || !payload || !payload.success) {
-                  if (payload && payload.data && payload.data.error === 'user_key_invalid') {
-                    readField('sole_engine_account_status', 'unavailable — saved key invalid');
-                    readField('sole_engine_account_checked_at', 'just now');
-                    applyQuotaDisplay(payload.data);
-                  }
-                  applySummary(payload);
-                  return;
-                }
-                readField('sole_engine_account_status', payload.data.status || 'unknown');
-                readField('sole_engine_account_checked_at', payload.data.timestamp || 'unknown');
-                applyQuotaDisplay(payload.data);
-                applySummary(payload);
-              });
+              checkAccount(function() {});
             }
 
             var runSingleTest = function(category, testId, callback) {
@@ -311,7 +326,7 @@
             var purgeResult = document.getElementById('sole_engine_purge_result');
             if (purgeButton) {
               purgeButton.addEventListener('click', function() {
-                if (!confirm('This will delete all stored data for this site from the central API.\n\nSole Engine features will be unavailable for at least 1 minute.\n\nContinue?')) {
+                if (!confirm(purgeButton.getAttribute('data-confirm'))) {
                   return;
                 }
                 purgeButton.disabled = true;
@@ -334,7 +349,9 @@
                     return;
                   }
                   if (!payload.success) {
-                    var errMsg = 'Error: ' + (payload.data && payload.data.error ? payload.data.error : 'unknown');
+                    var errMsg = payload.data && payload.data.message
+                      ? payload.data.message
+                      : 'Error: ' + (payload.data && payload.data.error ? payload.data.error : 'unknown');
                     if (purgeResult) {
                       purgeResult.textContent = errMsg;
                       purgeResult.style.color = '#b32d2e';
@@ -342,10 +359,10 @@
                     return;
                   }
                   if (purgeResult) {
-                    purgeResult.textContent = payload.data.message || 'Purge initiated.';
+                    purgeResult.textContent = payload.data.message || 'Purge requested.';
                     purgeResult.style.color = '#00a32a';
                   }
-                });
+                }, { target: purgeButton.getAttribute('data-target') });
               });
             }
 
@@ -395,10 +412,42 @@
             var indexBatchBtn = document.getElementById('sole_engine_index_batch_btn');
             var indexRefreshBtn = document.getElementById('sole_engine_index_refresh_btn');
             var reindexAllBtn = document.getElementById('sole_engine_reindex_all_btn');
+            var retryStoppedBtn = document.getElementById('sole_engine_retry_stopped_btn');
             var indexSpinner = document.getElementById('sole_engine_index_spinner');
             var indexResultEl = document.getElementById('sole_engine_index_result');
             var indexPendingEl = document.getElementById('sole_engine_index_pending');
+            var indexWithdrawalsEl = document.getElementById('sole_engine_index_withdrawals');
+            var indexWaitingEl = document.getElementById('sole_engine_index_waiting');
+            var indexStoppedEl = document.getElementById('sole_engine_index_stopped');
             var indexLastRunEl = document.getElementById('sole_engine_index_last_run');
+            var stoppedListEl = document.getElementById('sole_engine_stopped_list');
+            var retryHelpEl = document.getElementById('sole_engine_retry_help');
+            var hideStoppedList = function() {
+              if (!stoppedListEl) return;
+              stoppedListEl.style.display = 'none';
+              if (stoppedListEl.previousElementSibling) stoppedListEl.previousElementSibling.style.display = 'none';
+            };
+            var syncRetryControls = function(d) {
+              var waiting = parseInt(d.waiting, 10);
+              var stopped = parseInt(d.stopped, 10);
+              var known = !isNaN(waiting) && !isNaN(stopped);
+              var total = (isNaN(waiting) ? 0 : waiting) + (isNaN(stopped) ? 0 : stopped);
+              if (retryStoppedBtn) {
+                retryStoppedBtn.style.display = total > 0 ? '' : 'none';
+                retryStoppedBtn.textContent = !known ? 'Try the posts that failed again' : (total === 1 ? 'Try this post again' : 'Try these ' + total + ' posts again');
+              }
+              if (retryHelpEl) retryHelpEl.style.display = total > 0 ? '' : 'none';
+              if (stopped === 0) hideStoppedList();
+            };
+            var showIndexResult = function(text, color) {
+              if (indexResultEl) {
+                indexResultEl.textContent = text;
+                indexResultEl.style.color = color;
+              }
+            };
+            var indexSentence = function(ok, payload) {
+              return ok && payload && payload.data && payload.data.message ? payload.data.message : 'The request did not complete.';
+            };
 
             if (indexBatchBtn) {
               indexBatchBtn.addEventListener('click', function() {
@@ -409,18 +458,16 @@
                   indexBatchBtn.disabled = false;
                   if (indexSpinner) indexSpinner.style.display = 'none';
                   if (!ok || !payload || !payload.success) {
-                    if (indexResultEl) {
-                      indexResultEl.textContent = 'Error running batch.';
-                      indexResultEl.style.color = '#b32d2e';
-                    }
+                    showIndexResult(indexSentence(ok, payload), '#b32d2e');
                     return;
                   }
                   var d = payload.data;
-                  if (indexResultEl) {
-                    indexResultEl.textContent = 'Processed: ' + d.processed + ' | Remaining: ' + d.pending;
-                    indexResultEl.style.color = '#00a32a';
-                  }
+                  showIndexResult(d.message, d.failed > 0 ? '#b32d2e' : (d.paused ? '' : '#00a32a'));
                   if (indexPendingEl) indexPendingEl.textContent = d.pending;
+                  if (indexWithdrawalsEl) indexWithdrawalsEl.textContent = d.withdrawals_pending;
+                  if (indexWaitingEl) indexWaitingEl.textContent = d.waiting;
+                  if (indexStoppedEl) indexStoppedEl.textContent = d.stopped;
+                  syncRetryControls(d);
                 });
               });
             }
@@ -432,14 +479,15 @@
                 postAjax('sole_engine_index_status', function(ok, payload) {
                   indexRefreshBtn.disabled = false;
                   if (!ok || !payload || !payload.success) {
-                    if (indexResultEl) {
-                      indexResultEl.textContent = 'Error fetching status.';
-                      indexResultEl.style.color = '#b32d2e';
-                    }
+                    showIndexResult(indexSentence(ok, payload), '#b32d2e');
                     return;
                   }
                   var d = payload.data;
                   if (indexPendingEl) indexPendingEl.textContent = d.pending;
+                  if (indexWithdrawalsEl) indexWithdrawalsEl.textContent = d.withdrawals_pending;
+                  if (indexWaitingEl) indexWaitingEl.textContent = d.waiting;
+                  if (indexStoppedEl) indexStoppedEl.textContent = d.stopped;
+                  syncRetryControls(d);
                   if (indexLastRunEl) {
                     if (d.last_batch_run) {
                       var dt = new Date(parseInt(d.last_batch_run, 10) * 1000);
@@ -448,17 +496,14 @@
                       indexLastRunEl.textContent = 'Never';
                     }
                   }
-                  if (indexResultEl) {
-                    indexResultEl.textContent = 'Status refreshed.';
-                    indexResultEl.style.color = '#00a32a';
-                  }
+                  showIndexResult(d.message, '#00a32a');
                 });
               });
             }
 
             if (reindexAllBtn) {
               reindexAllBtn.addEventListener('click', function() {
-                if (!window.confirm('Re-embed the entire site from scratch? This re-indexes every published post and consumes engine quota proportional to your content.')) {
+                if (!window.confirm('Re-embed the entire site from scratch? This re-indexes every published post without a password and consumes engine quota proportional to your content. Until a post is sent again, its semantic search results may be reduced.')) {
                   return;
                 }
                 reindexAllBtn.disabled = true;
@@ -468,18 +513,44 @@
                   reindexAllBtn.disabled = false;
                   if (indexSpinner) indexSpinner.style.display = 'none';
                   if (!ok || !payload || !payload.success) {
-                    if (indexResultEl) {
-                      indexResultEl.textContent = 'Error starting full reindex.';
-                      indexResultEl.style.color = '#b32d2e';
-                    }
+                    showIndexResult(indexSentence(ok, payload), '#b32d2e');
                     return;
                   }
                   var d = payload.data;
-                  if (indexResultEl) {
-                    indexResultEl.textContent = 'Full reindex queued — ' + d.pending + ' posts pending.';
-                    indexResultEl.style.color = '#00a32a';
-                  }
+                  showIndexResult(d.message, d.scheduled ? '#00a32a' : '');
                   if (indexPendingEl) indexPendingEl.textContent = d.pending;
+                  if (indexWithdrawalsEl) indexWithdrawalsEl.textContent = d.withdrawals_pending;
+                  if (indexWaitingEl) indexWaitingEl.textContent = d.waiting;
+                  if (indexStoppedEl) indexStoppedEl.textContent = d.stopped;
+                  syncRetryControls(d);
+                  hideStoppedList();
+                });
+              });
+            }
+
+            if (retryStoppedBtn) {
+              retryStoppedBtn.addEventListener('click', function() {
+                if (!window.confirm('Send the posts that failed again now? This uses your Engine allowance.')) {
+                  return;
+                }
+                retryStoppedBtn.disabled = true;
+                if (indexSpinner) indexSpinner.style.display = 'inline';
+                if (indexResultEl) indexResultEl.textContent = '';
+                postAjax('sole_engine_retry_stopped_trigger', function(ok, payload) {
+                  retryStoppedBtn.disabled = false;
+                  if (indexSpinner) indexSpinner.style.display = 'none';
+                  if (!ok || !payload || !payload.success) {
+                    showIndexResult(indexSentence(ok, payload), '#b32d2e');
+                    return;
+                  }
+                  var d = payload.data;
+                  showIndexResult(d.message, d.scheduled ? '#00a32a' : '');
+                  if (indexPendingEl) indexPendingEl.textContent = d.pending;
+                  if (indexWithdrawalsEl) indexWithdrawalsEl.textContent = d.withdrawals_pending;
+                  if (indexWaitingEl) indexWaitingEl.textContent = d.waiting;
+                  if (indexStoppedEl) indexStoppedEl.textContent = d.stopped;
+                  syncRetryControls(d);
+                  hideStoppedList();
                 });
               });
             }
@@ -566,13 +637,30 @@
               el.scrollTop = el.scrollHeight;
             };
 
+            var hitsOfTypes = function(reply, types) {
+              var data = null;
+              try {
+                data = JSON.parse(reply);
+              } catch (error) {
+                return null;
+              }
+              if (!data || !Array.isArray(data.hits)) return null;
+              var readable = data.hits.every(function(hit) {
+                return hit !== null && typeof hit === 'object' && typeof hit.post_type === 'string';
+              });
+              if (!readable) return null;
+              var total = data.hits.length;
+              data.hits = data.hits.filter(function(hit) { return types.indexOf(hit.post_type) !== -1; });
+              return { reply: JSON.stringify(data), hidden: total - data.hits.length, total: total };
+            };
+
             var errorTtl = window.soleEngineAdminSettings.errorTtl;
 
             var errorDesc = {
               config_missing: 'Plugin not configured. Set API endpoint and user key in settings above.',
               user_key_invalid: 'User key rejected by API. Verify it matches your SOLE account.',
               account_disabled: 'Account disabled. Contact SOLE support.',
-              quota_exceeded: 'Quota limit reached. Wait for reset or upgrade plan.',
+              quota_exceeded: 'Maybe the quota is exhausted? Try again later.',
               rate_limited: 'Too many requests. Wait a few seconds.',
               invalid_payload: 'Payload malformed or invalid. Check fields and try again.',
               task_unsupported: 'Task name not recognized by the API.',
@@ -841,7 +929,7 @@
               semSendBtn.addEventListener('click', function() {
                 var task = semTaskSelect ? semTaskSelect.value : 'relevance';
                 var payload = '';
-                var options = {};
+                var shownTypes = [];
 
                 if (task === 'relevance') {
                   var textAEl = document.getElementById('sole_engine_console_semantic_text_a');
@@ -861,12 +949,10 @@
                     payloadObj.top_k = parseInt(topKEl.value, 10);
                   }
                   payload = JSON.stringify(payloadObj);
-                  if (postTypesEl && postTypesEl.value.trim() !== '') {
-                    options.post_types = postTypesEl.value.split(',').map(function(s) { return s.trim(); }).filter(function(s) { return s !== ''; });
+                  if (postTypesEl) {
+                    shownTypes = postTypesEl.value.split(',').map(function(s) { return s.trim(); }).filter(function(s) { return s !== ''; });
                   }
                 }
-
-                var optionsStr = Object.keys(options).length > 0 ? JSON.stringify(options) : '';
 
                 semSendBtn.disabled = true;
                 semOutput.value = '';
@@ -877,7 +963,7 @@
                 postConsole('sole_engine_console_semantic_submit', {
                   task: task,
                   payload: payload,
-                  options: optionsStr
+                  options: ''
                 }, function(ok, resp) {
                   if (!ok || !resp || !resp.success) {
                     var errMsg = resp && resp.data && resp.data.error ? resp.data.error : 'network_error';
@@ -920,7 +1006,11 @@
                       }
                       if (r.is_successful) {
                         appendOutput(semOutput, '[Poll ' + pollCount + '] Success');
-                        appendOutput(semOutput, '[Reply] ' + (r.reply || ''));
+                        var shown = shownTypes.length > 0 ? hitsOfTypes(r.reply || '', shownTypes) : null;
+                        appendOutput(semOutput, '[Reply] ' + (shown ? shown.reply : (r.reply || '')));
+                        if (shown) {
+                          appendOutput(semOutput, '[Filter] Hidden here: ' + shown.hidden + ' of ' + shown.total + ' hits, for their post type.');
+                        }
                       } else {
                         appendOutput(semOutput, '[Poll ' + pollCount + '] Failed | Error: ' + (r.error || 'unknown'));
                         appendOutput(semOutput, '[Info] ' + errorHint(r.error || ''));

@@ -10,7 +10,8 @@
                                                                            
                                                               
                                       
-                                              
+                                                                   
+                           
   
                                                                                 
                                                                          
@@ -59,8 +60,20 @@ foreach (
         "sole_engine_space_poll",
     ] as $sole_engine_hook
 ) {
-    \wp_clear_scheduled_hook($sole_engine_hook);
+                                                                         
+    \wp_unschedule_hook($sole_engine_hook);
 }
 
                                                                        
 \delete_post_meta_by_key("sole_engine_indexed_hash");
+
+                                                      
+\delete_post_meta_by_key("sole_engine_attribute_hash");
+
+                                                                             
+\delete_post_meta_by_key("sole_engine_withdrawn");
+
+                                                                               
+                           
+\delete_post_meta_by_key("sole_engine_index_hold");
+\delete_post_meta_by_key("sole_engine_index_failures");

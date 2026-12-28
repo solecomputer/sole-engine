@@ -88,12 +88,15 @@ namespace SoleEngineWP {
                 if (!$this->getConfigStore()->isSemanticEnabled()) {
                     $this->semantic = new Engine_SemanticDisabled();
                 } else {
+                    $indexing = new Indexing_Factory();
                     $this->semantic = new Engine_Semantic(
                         $this->getCacheStore(),
                         $this->getConfigStore(),
                         $this->getHttpClient(),
                         $this->getDiagnosticsStore(),
-                        new Indexing_SearchHitResolver(new Indexing_ContentProcessor())
+                        $indexing->makeSearchHitResolver(),
+                        new Http_Factory(),
+                        $indexing->makeInitialObservation()
                     );
                 }
             }

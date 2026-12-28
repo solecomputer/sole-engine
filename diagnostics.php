@@ -38,6 +38,27 @@ require_once __DIR__ . "/contracts.php";
                                                                              
           
                                                                              
+final class Diagnostics_AccountReading implements Diagnostics_AccountReadingInterface {
+    public function __construct(
+        private readonly string $status,
+        private readonly array $quota,
+        private readonly string $checkedAt
+    ) {
+    }
+
+    public function getStatus(): string {
+        return $this->status;
+    }
+
+    public function getQuota(): array {
+        return $this->quota;
+    }
+
+    public function getCheckedAt(): string {
+        return $this->checkedAt;
+    }
+}
+
 final class Diagnostics_Factory implements Diagnostics_FactoryInterface {
     public function makeStore(): Diagnostics_StoreInterface {
         return new Diagnostics_Store();
@@ -52,9 +73,7 @@ final class Diagnostics_Store implements Diagnostics_StoreInterface {
     private const ERROR_LOG_MAX_ENTRIES = 100;
     private const OPTION_LAST_HEALTH_STATUS = "sole_engine_last_health_status";
     private const OPTION_LAST_HEALTH_AT = "sole_engine_last_health_at";
-    private const OPTION_LAST_ACCOUNT_STATUS = "sole_engine_last_account_status";
-    private const OPTION_LAST_ACCOUNT_AT = "sole_engine_last_account_at";
-    private const OPTION_LAST_ACCOUNT_QUOTA = "sole_engine_last_account_quota";
+    private const OPTION_ACCOUNT_READING = "sole_engine_account_reading";
     private const OPTION_CALLER_CREDITS = "sole_engine_caller_credits";
     private const OPTION_CREDENTIAL_EVIDENCE = "sole_engine_credential_evidence";
 
@@ -128,13 +147,39 @@ final class Diagnostics_Store implements Diagnostics_StoreInterface {
         \update_option(self::OPTION_LAST_HEALTH_AT, $timestamp, false);
     }
 
-    public function recordAccountStatus(string $status, array $quota, string $timestamp): void {
+                                                                                
+                         
+    public function recordAccountReading(string $base, string $userKey, string $status, array $quota, string $checkedAt): void {
         if (!\function_exists("update_option")) {
             return;
         }
-        \update_option(self::OPTION_LAST_ACCOUNT_STATUS, $status, false);
-        \update_option(self::OPTION_LAST_ACCOUNT_QUOTA, $quota, false);
-        \update_option(self::OPTION_LAST_ACCOUNT_AT, $timestamp, false);
+        \update_option(self::OPTION_ACCOUNT_READING, [
+            "fingerprint" => $this->accountFingerprint($base, $userKey),
+            "status" => $status,
+            "quota" => $quota,
+            "checked_at" => $checkedAt,
+        ], false);
+    }
+
+    public function getAccountReading(string $base, string $userKey): ?Diagnostics_AccountReadingInterface {
+        if (!\function_exists("get_option")) {
+            return null;
+        }
+        $record = \get_option(self::OPTION_ACCOUNT_READING);
+        if (!\is_array($record)) {
+            return null;
+        }
+        $fingerprint = $record["fingerprint"] ?? null;
+        $status = $record["status"] ?? null;
+        $quota = $record["quota"] ?? null;
+        $checkedAt = $record["checked_at"] ?? null;
+        if (!\is_string($fingerprint) || !\is_string($status) || !\is_array($quota) || !\is_string($checkedAt)) {
+            return null;
+        }
+        if (!\hash_equals($fingerprint, $this->accountFingerprint($base, $userKey))) {
+            return null;
+        }
+        return new Diagnostics_AccountReading($status, $quota, $checkedAt);
     }
 
     public function getLastHealthStatus(): ?string {
@@ -151,30 +196,6 @@ final class Diagnostics_Store implements Diagnostics_StoreInterface {
         }
         $value = \get_option(self::OPTION_LAST_HEALTH_AT);
         return \is_string($value) && $value !== "" ? $value : null;
-    }
-
-    public function getLastAccountStatus(): ?string {
-        if (!\function_exists("get_option")) {
-            return null;
-        }
-        $value = \get_option(self::OPTION_LAST_ACCOUNT_STATUS);
-        return \is_string($value) && $value !== "" ? $value : null;
-    }
-
-    public function getLastAccountAt(): ?string {
-        if (!\function_exists("get_option")) {
-            return null;
-        }
-        $value = \get_option(self::OPTION_LAST_ACCOUNT_AT);
-        return \is_string($value) && $value !== "" ? $value : null;
-    }
-
-    public function getLastAccountQuota(): ?array {
-        if (!\function_exists("get_option")) {
-            return null;
-        }
-        $value = \get_option(self::OPTION_LAST_ACCOUNT_QUOTA);
-        return \is_array($value) ? $value : null;
     }
 
     public function recordCallerCredits(string $callerId, float $credits): void {
@@ -235,12 +256,20 @@ final class Diagnostics_Store implements Diagnostics_StoreInterface {
         return ["state" => $state, "checked_at" => $checkedAt];
     }
 
+    private function accountFingerprint(string $base, string $userKey): string {
+        return $this->keyedDigest(\implode("\0", ["sole-engine-account-reading", $base, $userKey]));
+    }
+
     private function credentialFingerprint(string $userKey): string {
+        return $this->keyedDigest($userKey);
+    }
+
+    private function keyedDigest(string $material): string {
                                                                             
                                                                   
         if (\function_exists("wp_hash")) {
-            return \wp_hash($userKey, "auth");
+            return \wp_hash($material, "auth");
         }
-        return \hash("sha256", "sole-engine-credential-evidence\0" . $userKey);
+        return \hash("sha256", "sole-engine-credential-evidence\0" . $material);
     }
 }

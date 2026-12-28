@@ -23,6 +23,40 @@ require_once __DIR__ . "/contracts.php";
                                                                              
                               
                                                                              
+                                                                 
+interface Routines_OwnerReaderInterface {
+                                                                 
+    public function read(): Routines_OwnerReadingInterface;
+
+                                                                                 
+    public function readAfterCheck(?string $error): Routines_OwnerReadingInterface;
+}
+
+                                                                       
+interface Routines_OwnerReadingInterface {
+    public function getField(string $id): string;
+
+                                                       
+    public function getNotice(): ?array;
+
+                                                
+    public function toArray(): array;
+}
+
+                                                                               
+      
+interface Routines_PurgeTargetInterface {
+    public function getBase(): string;
+    public function getSiteId(): string;
+    public function getUrl(): string;
+                                                                      
+    public function getPayload(): array;
+                                                 
+    public function getBinding(): string;
+                                                            
+    public function isBoundBy(string $binding): bool;
+}
+
                                                                          
                                                                             
                                                                         
@@ -200,6 +234,25 @@ final class Routines_CredentialStatusReading {
             "remediation" => "Run Refresh Account Status to verify this saved key.",
             "checked_at" => null,
         ];
+    }
+
+                                                       
+    public static function noticeFor(string $state): ?array {
+        return match ($state) {
+            \SoleEngineCredentialReadinessInterface::STATE_MISSING => [
+                "level" => "warning",
+                "text" => "Sole Engine is not configured yet.",
+            ],
+            \SoleEngineCredentialReadinessInterface::STATE_INVALID => [
+                "level" => "error",
+                "text" => "Sole Engine rejected the saved user key. Replace it with a valid key from your SOLE account, then verify it again.",
+            ],
+            \SoleEngineCredentialReadinessInterface::STATE_UNVERIFIED => [
+                "level" => "warning",
+                "text" => "Sole Engine has a saved user key, but it has not been verified. Open Sole Engine Diagnostics and refresh Account Status.",
+            ],
+            default => null,
+        };
     }
 }
 
@@ -448,7 +501,7 @@ final class Routines_AdminConsole implements Routines_RoutineInterface {
             echo "<td><input type=\"number\" id=\"sole_engine_console_semantic_top_k\" class=\"small-text\" min=\"1\" max=\"50\" /></td>";
             echo "</tr>";
             echo "<tr id=\"sole_engine_console_semantic_row_post_types\" style=\"display:none;\">";
-            echo "<th scope=\"row\"><label for=\"sole_engine_console_semantic_post_types\">post_types (optional, comma-separated)</label></th>";
+            echo "<th scope=\"row\"><label for=\"sole_engine_console_semantic_post_types\">post_types (optional, comma-separated): hides other types from the results shown here, after top_k</label></th>";
             echo "<td><input type=\"text\" id=\"sole_engine_console_semantic_post_types\" class=\"regular-text\" /></td>";
             echo "</tr>";
             echo "</table>";
@@ -472,16 +525,15 @@ final class Routines_AdminDiagnostics implements Routines_RoutineInterface {
             if (!\current_user_can("manage_options")) {
                 return;
             }
+                                                                               
             $credential = Routines_CredentialStatusReading::read(
                 (new Config_Factory())->makeStore(),
                 (new Diagnostics_Factory())->makeStore()
             );
-            if ($credential["state"] === "missing") {
-                echo '<div class="notice notice-warning"><p>Sole Engine is not configured yet.</p></div>';
-            } elseif ($credential["state"] === "invalid") {
-                echo '<div class="notice notice-error"><p>Sole Engine rejected the saved user key. Replace it with a valid key from your SOLE account, then verify it again.</p></div>';
-            } elseif ($credential["state"] === "unverified") {
-                echo '<div class="notice notice-warning"><p>Sole Engine has a saved user key, but it has not been verified. Open Sole Engine Diagnostics and refresh Account Status.</p></div>';
+            $notice = Routines_CredentialStatusReading::noticeFor($credential["state"]);
+            if ($notice !== null) {
+                echo '<div class="notice notice-' . \esc_attr($notice["level"]) . '" id="sole_engine_notice"><p>'
+                    . \esc_html($notice["text"]) . '</p></div>';
             }
         });
 
@@ -542,7 +594,10 @@ final class Routines_AdminDiagnostics implements Routines_RoutineInterface {
             $endpoint = $store->getEndpoint();
             $userKey = $store->getUserKey();
             if ($endpoint === null || $userKey === null) {
-                \wp_send_json_error(["error" => "config_missing", "summary" => Routines_DiagnosticsSummary::FALLBACK]);
+                \wp_send_json_error([
+                    "error" => "config_missing",
+                    "reading" => $this->makeOwnerReader()->readAfterCheck("config_missing")->toArray(),
+                ]);
                 return;
             }
             $http = new Http_Factory();
@@ -552,7 +607,6 @@ final class Routines_AdminDiagnostics implements Routines_RoutineInterface {
                 "site_id" => (new Engine_SiteIdResolver())->resolve(\home_url())
             ];
             $url = \rtrim($endpoint, "/") . "/v1/account/status";
-            Engine_HumanDemoBridge::mint("account_status", $url, $payload);
             $response = $client->postJson($url, $payload);
             $decoded = $this->decodeJson($response);
             if ($decoded === null) {
@@ -560,7 +614,7 @@ final class Routines_AdminDiagnostics implements Routines_RoutineInterface {
                 \wp_send_json_error([
                     "error" => $errorCode,
                     "message" => $this->diagnosticErrorMessage($errorCode),
-                    "summary" => Routines_DiagnosticsSummary::FALLBACK,
+                    "reading" => $this->makeOwnerReader()->readAfterCheck($errorCode)->toArray(),
                 ]);
                 return;
             }
@@ -574,24 +628,22 @@ final class Routines_AdminDiagnostics implements Routines_RoutineInterface {
                 \wp_send_json_error([
                     "error" => $reading["error"],
                     "message" => $this->diagnosticErrorMessage($reading["error"]),
-                    "summary" => $this->readAccountSummary(false, $reading["error"]),
-                    ...Routines_QuotaPresentation::fromQuota([], false),
+                    "reading" => $this->makeOwnerReader()->readAfterCheck($reading["error"])->toArray(),
                 ]);
                 return;
             }
-            $status = $reading["status"];
-            $quota = $reading["quota"];
             $timestamp = \gmdate("c");
             $diagnosticsStore->recordCredentialEvidence($userKey, "verified", $timestamp);
-            $diagnosticsStore->recordAccountStatus($status, $quota, $timestamp);
-            $presentation = Routines_QuotaPresentation::fromQuota($quota, true);
-            \wp_send_json_success([
-                "status" => $status,
-                "quota" => $quota,
-                "timestamp" => $timestamp,
-                "summary" => $this->readSummary(),
-                ...$presentation,
-            ]);
+                                                                               
+                                                  
+            $diagnosticsStore->recordAccountReading(
+                \rtrim($endpoint, "/"),
+                $userKey,
+                $reading["status"],
+                $reading["quota"],
+                $timestamp
+            );
+            \wp_send_json_success(["reading" => $this->makeOwnerReader()->read()->toArray()]);
         });
 
         \add_action("wp_ajax_sole_engine_purge_site", function (): void {
@@ -600,32 +652,39 @@ final class Routines_AdminDiagnostics implements Routines_RoutineInterface {
                 return;
             }
             \check_ajax_referer("sole_engine_diagnostics", "_wpnonce");
-            $config = new Config_Factory();
-            $store = $config->makeStore();
-            $endpoint = $store->getEndpoint();
-            $userKey = $store->getUserKey();
-            if ($endpoint === null || $userKey === null) {
-                \wp_send_json_error(["error" => "config_missing"]);
+            $target = $this->readPurgeTarget();
+            if ($target === null) {
+                \wp_send_json_error([
+                    "error" => "config_missing",
+                    "message" => "Nothing was purged: a purge needs a saved user key and a valid Engine endpoint.",
+                ]);
+                return;
+            }
+                                                                            
+                                                                             
+                                          
+            $binding = isset($_POST["target"]) && \is_string($_POST["target"]) ? \wp_unslash($_POST["target"]) : "";
+            if (!$target->isBoundBy($binding)) {
+                \wp_send_json_error([
+                    "error" => "purge_target_changed",
+                    "message" => "Nothing was purged: the Engine address, site address or key is not the one "
+                        . "this page was loaded with. Reload the page, then try again.",
+                ]);
                 return;
             }
             $http = new Http_Factory();
             $client = $http->makeClient(30);
-            $payload = [
-                "user_key" => $userKey,
-                "site_id" => (new Engine_SiteIdResolver())->resolve(\home_url()),
-                "reason" => "admin_request"
-            ];
-            $url = \rtrim($endpoint, "/") . "/v1/sites/purge";
-            Engine_HumanDemoBridge::mint("site_purge", $url, $payload);
+            $payload = $target->getPayload();
+            $url = $target->getUrl();
             $response = $client->postJson($url, $payload);
             if ($response->getError() !== null) {
                 \wp_send_json_error(["error" => "network_error"]);
                 return;
             }
-                                                                                
-                                                                            
-                                                                              
-                                              
+                                                                          
+                                                                          
+                                                                             
+                                            
             $decoded = \json_decode($response->getBody(), true);
             $alreadyPurging = false;
             if (\is_array($decoded)) {
@@ -653,44 +712,45 @@ final class Routines_AdminDiagnostics implements Routines_RoutineInterface {
                 return;
             }
             if (isset($decoded["was_accepted"]) && $decoded["was_accepted"] === true) {
+                                                                      
                                                                             
-                                                                           
-                                                                
+                                                                             
+                                
                 $this->clearEngineTransients();
-                                                                              
-                                                                            
-                $cleared = (new Indexing_ContentProcessor())->removeAllHashes();
-                Indexing_BulkIndexer::requestDrain();
-                Indexing_BulkIndexer::armAfterDrainRequest($store);
+                $cleared = (new Indexing_Factory())->makeBulkIndexer()->requeueAfterPurge();
                 if (!$cleared) {
                     (new Diagnostics_Factory())->makeStore()->recordError(
                         "purge_receipts_not_cleared",
-                        "site purge: the remote namespace was erased but the local indexed-hash "
-                            . "receipts could not be cleared; the corpus will read as indexed until "
-                            . "they are. Press Reindex everything.",
+                        "site purge: requested, but this site's indexed-hash receipts could not all be "
+                            . "cleared; some posts may not be sent again. Turn semantic features on and "
+                            . "press Reindex everything.",
                         \gmdate("c")
                     );
                     \wp_send_json_error([
                         "error" => "purge_receipts_not_cleared",
-                        "message" => "The remote site data was purged, but this site's "
-                            . "indexed-hash metadata could NOT be cleared. Until it is, the "
-                            . "plugin will treat the erased corpus as already indexed. Use "
-                            . "\"Reindex everything\" to reconcile.",
+                        "message" => "Purge requested. This site's record of what was indexed could "
+                            . "not be fully cleared, so some posts may not be sent again. To index them "
+                            . "again, turn semantic features on and use Reindex everything.",
+                    ]);
+                    return;
+                }
+                if ($alreadyPurging) {
+                    \wp_send_json_success([
+                        "message" => "Site data purge is already in progress. Wait for completion."
                     ]);
                     return;
                 }
                                                                             
                                                                                 
                                      
-                $purgeMessage = "Site data purge initiated. The site namespace is now locked "
-                    . "until purge completes. Indexed-hash metadata cleared.";
+                                                                               
+                                                        
+                $purgeMessage = "Purge requested. This site's record of what was indexed was cleared.";
                 if (\function_exists("wp_using_ext_object_cache") && \wp_using_ext_object_cache()) {
                     $purgeMessage .= " (External object cache detected — cached engine replies "
                         . "and dedup entries are stored outside the database, could not be "
                         . "enumerated, and will expire via TTL within 24 hours. Until then this "
                         . "site may serve pre-purge answers.)";
-                } else {
-                    $purgeMessage .= " Local cache cleared.";
                 }
                 \wp_send_json_success(["message" => $purgeMessage]);
                 return;
@@ -698,15 +758,6 @@ final class Routines_AdminDiagnostics implements Routines_RoutineInterface {
             $errorCode = isset($decoded["error"]["code"]) && \is_string($decoded["error"]["code"])
                 ? $decoded["error"]["code"]
                 : "unknown";
-                                                                                  
-                                                                              
-                                                                         
-            if ($errorCode === "site_purging") {
-                \wp_send_json_success([
-                    "message" => "Site data purge is already in progress. Wait for completion."
-                ]);
-                return;
-            }
             \wp_send_json_error(["error" => $errorCode]);
         });
 
@@ -731,7 +782,7 @@ final class Routines_AdminDiagnostics implements Routines_RoutineInterface {
             $diagnostics = new Diagnostics_Factory();
             $store = $diagnostics->makeStore();
             $store->resetCallerCredits();
-            \wp_send_json_success(["message" => "Caller credit usage reset."]);
+            \wp_send_json_success(["message" => "Local per-caller usage records reset."]);
         });
 
         \add_action("wp_ajax_sole_engine_clear_cache", function (): void {
@@ -766,69 +817,39 @@ final class Routines_AdminDiagnostics implements Routines_RoutineInterface {
     }
 
     public function renderSummary(): void {
-        $summary = $this->readSummary();
+        $summary = $this->makeOwnerReader()->read()->getField("sole_engine_diagnostics_summary");
         echo "<p id=\"sole_engine_diagnostics_summary\" data-fallback-summary=\""
             . \esc_attr(Routines_DiagnosticsSummary::FALLBACK) . "\">" . \esc_html($summary) . "</p>";
     }
 
     public function renderAccountTable(): void {
-        $diagnostics = new Diagnostics_Factory();
-        $store = $diagnostics->makeStore();
-        $lastAccountStatus = $store->getLastAccountStatus();
-        $lastAccountAt = $store->getLastAccountAt();
-        $lastAccountQuota = $store->getLastAccountQuota();
-        $credential = Routines_CredentialStatusReading::read((new Config_Factory())->makeStore(), $store);
-        $presentation = Routines_QuotaPresentation::fromQuota(
-            \is_array($lastAccountQuota) ? $lastAccountQuota : [],
-            $credential["state"] === "verified"
-        );
-        if ($credential["state"] !== "verified") {
-            $lastAccountStatus = match ($credential["state"]) {
-                "missing" => "not configured",
-                "invalid" => "unavailable — saved key invalid",
-                default => "not verified for saved key",
-            };
-            $lastAccountAt = null;
-        }
+        $reading = $this->makeOwnerReader()->read();
         echo "<table class=\"widefat striped\">";
         echo "<tbody>";
-        echo "<tr><th>Account status</th><td id=\"sole_engine_account_status\">" . \esc_html($lastAccountStatus ?? "unknown") . "</td></tr>";
-        echo "<tr><th>Account checked at</th><td id=\"sole_engine_account_checked_at\">" . \esc_html($lastAccountAt ?? "never") . "</td></tr>";
-        echo "<tr><th>Quota used</th><td id=\"sole_engine_quota_used\">" . \esc_html($presentation["quota_display"]) . "</td></tr>";
-        echo "<tr><th>Quota usage</th><td id=\"sole_engine_quota_usage\">" . \esc_html($presentation["quota_percent_display"]) . "</td></tr>";
+        echo "<tr><th>Account status</th><td id=\"sole_engine_account_status\">" . \esc_html($reading->getField("sole_engine_account_status")) . "</td></tr>";
+        echo "<tr><th>Account checked at</th><td id=\"sole_engine_account_checked_at\">" . \esc_html($reading->getField("sole_engine_account_checked_at")) . "</td></tr>";
+        echo "<tr><th>Quota used</th><td id=\"sole_engine_quota_used\">" . \esc_html($reading->getField("sole_engine_quota_used")) . "</td></tr>";
+        echo "<tr><th>Quota usage</th><td id=\"sole_engine_quota_usage\">" . \esc_html($reading->getField("sole_engine_quota_usage")) . "</td></tr>";
         echo "</tbody>";
         echo "</table>";
     }
 
     private function readSummary(): string {
-        $diagnostics = (new Diagnostics_Factory())->makeStore();
-        $credential = Routines_CredentialStatusReading::read((new Config_Factory())->makeStore(), $diagnostics);
-        return Routines_DiagnosticsSummary::fromReadings(
-            $diagnostics->getLastHealthStatus(),
-            $credential["state"],
-            $diagnostics->getLastAccountStatus()
-        );
+        return $this->makeOwnerReader()->read()->getField("sole_engine_diagnostics_summary");
     }
 
-    private function readAccountSummary(bool $succeeded, ?string $error): string {
-        $diagnostics = (new Diagnostics_Factory())->makeStore();
-        $credential = Routines_CredentialStatusReading::read((new Config_Factory())->makeStore(), $diagnostics);
-        return Routines_DiagnosticsSummary::forAccountOutcome(
-            $succeeded,
-            $error,
-            $diagnostics->getLastHealthStatus(),
-            $credential["state"],
-            $diagnostics->getLastAccountStatus()
+    private function makeOwnerReader(): Routines_OwnerReaderInterface {
+        return new Routines_OwnerReader(
+            (new Config_Factory())->makeStore(),
+            (new Diagnostics_Factory())->makeStore()
         );
     }
 
     public function renderDiagnosticsTable(): void {
-        $diagnostics = new Diagnostics_Factory();
-        $store = $diagnostics->makeStore();
         $missingEndpoint = new \stdClass();
         $endpoint = \get_option("sole_engine_endpoint", $missingEndpoint);
         $debugMode = \get_option("sole_engine_debug_mode");
-        $credential = Routines_CredentialStatusReading::read((new Config_Factory())->makeStore(), $store);
+        $reading = $this->makeOwnerReader()->read();
         $endpointStatus = "default";
         if (\is_string($debugMode) && \trim($debugMode) === "1") {
             if ($endpoint !== $missingEndpoint) {
@@ -839,18 +860,15 @@ final class Routines_AdminDiagnostics implements Routines_RoutineInterface {
                 };
             }
         }
-        $credentialAcceptedAt = $credential["state"] === "verified" ? ($credential["checked_at"] ?? "unknown") : "none for saved key";
-        $lastError = $credential["state"] === "invalid" ? "user_key_invalid" : "none for saved key";
-        $lastErrorAt = $credential["state"] === "invalid" ? ($credential["checked_at"] ?? "unknown") : "none for saved key";
 
         echo "<table class=\"widefat striped\">";
         echo "<tbody>";
         echo "<tr><th>Endpoint</th><td>" . \esc_html($endpointStatus) . "</td></tr>";
-        echo "<tr><th>Saved user key</th><td>" . \esc_html($credential["label"]) . "</td></tr>";
-        echo "<tr><th>Credential action</th><td>" . \esc_html($credential["remediation"]) . "</td></tr>";
-        echo "<tr><th>Saved key accepted by API at</th><td>" . \esc_html($credentialAcceptedAt) . "</td></tr>";
-        echo "<tr><th>Last error</th><td>" . \esc_html($lastError) . "</td></tr>";
-        echo "<tr><th>Last error at</th><td>" . \esc_html($lastErrorAt) . "</td></tr>";
+        echo "<tr><th>Saved user key</th><td id=\"sole_engine_key_label\">" . \esc_html($reading->getField("sole_engine_key_label")) . "</td></tr>";
+        echo "<tr><th>Credential action</th><td id=\"sole_engine_key_action\">" . \esc_html($reading->getField("sole_engine_key_action")) . "</td></tr>";
+        echo "<tr><th>Saved key accepted by API at</th><td id=\"sole_engine_key_accepted_at\">" . \esc_html($reading->getField("sole_engine_key_accepted_at")) . "</td></tr>";
+        echo "<tr><th>Last error</th><td id=\"sole_engine_key_last_error\">" . \esc_html($reading->getField("sole_engine_key_last_error")) . "</td></tr>";
+        echo "<tr><th>Last error at</th><td id=\"sole_engine_key_last_error_at\">" . \esc_html($reading->getField("sole_engine_key_last_error_at")) . "</td></tr>";
         echo "</tbody>";
         echo "</table>";
     }
@@ -889,7 +907,7 @@ final class Routines_AdminDiagnostics implements Routines_RoutineInterface {
             echo "<p>No usage recorded.</p>";
         } else {
             echo "<table class=\"widefat striped\" style=\"max-width:500px;\">";
-            echo "<thead><tr><th>Caller</th><th>Credits used</th></tr></thead>";
+            echo "<thead><tr><th>Caller</th><th>Reported usage</th></tr></thead>";
             echo "<tbody>";
             foreach ($credits as $caller => $total) {
                 echo "<tr><td>" . \esc_html((string) $caller) . "</td><td>" . \esc_html((string) $total) . "</td></tr>";
@@ -921,13 +939,73 @@ final class Routines_AdminDiagnostics implements Routines_RoutineInterface {
     private function diagnosticErrorMessage(string $code): string {
         return match ($code) {
             "user_key_invalid" => "The saved Engine key was rejected. Replace it and verify again.",
-            "quota_exceeded" => "Engine quota has been reached. Wait for reset or upgrade the account.",
+            "quota_exceeded" => "Maybe the quota is exhausted? Try again later.",
             "network_error" => "The Engine could not be reached. Check connectivity and the endpoint.",
             "account_disabled" => "The Engine account is disabled. Contact SOLE support.",
             "rate_limited" => "The Engine is receiving too many requests. Wait and try again.",
             "engine_internal", "provider_error" => "The Engine could not complete the check. Try again shortly.",
             default => "The Engine returned a malformed response. Check connectivity and the endpoint.",
         };
+    }
+
+                                                                             
+                                                                             
+                                                                             
+                                                                       
+    public function renderPurgeSection(): void {
+        echo "<h3 style=\"margin-top:16px;\">Purge site data</h3>";
+        echo "<div>";
+        $target = $this->readPurgeTarget();
+        if ($target === null) {
+            echo "<p class=\"description\">A purge needs a saved user key and a valid Engine endpoint.</p>";
+            echo "</div>";
+            return;
+        }
+        $statements = [
+            "Asks the Engine at " . $target->getBase() . " to delete the indexed content and task history "
+                . "it holds under your account for the site address (" . $target->getSiteId() . "). "
+                . "Data under another site address, another account or another Engine address is not covered.",
+            "While semantic features are on, published content without a password can be sent again for "
+                . "indexing. Turning them off first stops new indexing from starting; work already under way "
+                . "may still finish. Before changing the site address, account or Engine address: turn them "
+                . "off, purge, then make the change.",
+            "Sole Engine features will be unavailable for at least 1 minute while the purge completes. "
+                . "Dependent plugins may show errors during this time.",
+        ];
+        $confirmation = \implode("\n\n", $statements) . "\n\nContinue?";
+        echo "<button type=\"button\" class=\"button\" id=\"sole_engine_purge_site\" style=\"color:#b32d2e;\""
+            . " data-target=\"" . \esc_attr($target->getBinding()) . "\""
+            . " data-confirm=\"" . \esc_attr(self::keepAsWritten($confirmation)) . "\">Purge All Site Data</button>";
+        echo "<span id=\"sole_engine_purge_spinner\" style=\"display:none;margin-left:8px;\">Purging...</span>";
+        echo "<span id=\"sole_engine_purge_result\" style=\"margin-left:8px;\"></span>";
+        foreach ($statements as $statement) {
+            echo "<p class=\"description\">" . \esc_html(self::keepAsWritten($statement)) . "</p>";
+        }
+        echo "</div>";
+    }
+
+                                                                               
+                                                                               
+                       
+    private static function keepAsWritten(string $text): string {
+        return \str_replace("&", "&amp;", $text);
+    }
+
+                                                                             
+                                                                            
+                             
+    private function readPurgeTarget(): ?Routines_PurgeTargetInterface {
+        $store = (new Config_Factory())->makeStore();
+        $endpoint = $store->getEndpoint();
+        $userKey = $store->getUserKey();
+        if ($endpoint === null || $userKey === null) {
+            return null;
+        }
+        return new Routines_PurgeTarget(
+            \rtrim($endpoint, "/"),
+            (new Engine_SiteIdResolver())->resolve(\home_url()),
+            $userKey
+        );
     }
 
                                                                              
@@ -977,7 +1055,28 @@ final class Routines_AdminSettings implements Routines_RoutineInterface {
     private const MENU_SLUG = SOLE_ENGINE_ADMIN_MENU_SLUG;
     private const SETTINGS_GROUP = "sole_engine_wp_settings_group";
     private const SETTINGS_PAGE = "sole_engine_wp_settings_page";
-    private const ADMIN_ASSET_VERSION = "1.0.1";
+                                                                     
+    private const STOPPED_LIST_LIMIT = 10;
+    private const ADMIN_ASSET_VERSION = "1.0.2";
+                                                                           
+                                                                               
+                                                                               
+                                                                              
+                                                                               
+                                                                             
+                                                                          
+                                              
+    private const NARROW_SCREEN_CSS = "@media (max-width:600px){"
+        . "#sole_engine_tab_diagnostics table td{overflow-wrap:anywhere}"
+        . "#sole_engine_tab_diagnostics .sole-engine-tests thead"
+        . "{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}"
+        . "#sole_engine_tab_diagnostics .sole-engine-tests tbody tr{display:grid;grid-template-columns:1fr auto auto;align-items:center}"
+        . "#sole_engine_tab_diagnostics .sole-engine-tests td:nth-child(1){grid-column:1;grid-row:1;font-weight:600}"
+        . "#sole_engine_tab_diagnostics .sole-engine-tests td:nth-child(3){grid-column:2;grid-row:1}"
+        . "#sole_engine_tab_diagnostics .sole-engine-tests td:nth-child(5){grid-column:3;grid-row:1}"
+        . "#sole_engine_tab_diagnostics .sole-engine-tests td:nth-child(2),"
+        . "#sole_engine_tab_diagnostics .sole-engine-tests td:nth-child(4){grid-column:1/-1}"
+        . "}";
 
     public function execute(): void {
         \add_action("admin_init", function (): void {
@@ -1243,6 +1342,9 @@ final class Routines_AdminSettings implements Routines_RoutineInterface {
                         "before"
                     );
                     \wp_enqueue_script($handle);
+                    \wp_register_style($handle, false, [], self::ADMIN_ASSET_VERSION);
+                    \wp_add_inline_style($handle, self::NARROW_SCREEN_CSS);
+                    \wp_enqueue_style($handle);
                 });
                 \do_action("sole_engine_settings_page_registered", $hookSuffix);
             }
@@ -1341,12 +1443,13 @@ final class Routines_AdminSettings implements Routines_RoutineInterface {
             \esc_attr($userKey) .
             '" class="regular-text" />';
         echo "<p class=\"description\">Keep this key private. It authenticates requests to the engine.</p>";
+        echo "<p class=\"description\">While semantic features are on (the default; see Advanced settings), published content without a password is sent to the Engine for indexing.</p>";
         echo '<p class="description">Create or manage a key in <a href="' .
             \esc_url("https://account.sole.computer/") .
             '">' .
             \esc_html("your SOLE account") .
             '</a>. Copy the full key when it is created, keep it private, paste it into Engine User Key, and choose Save Settings.</p>';
-        echo "<p class=\"description\">After saving, this settings page automatically checks Account Status. Reload it, open Diagnostics, and confirm <code>Saved user key</code> shows <code>verified — accepted by API</code>. To force another check at any time, choose Refresh Account Status; a successful forced check immediately says <code>Saved key accepted by API.</code></p>";
+        echo "<p class=\"description\">After saving, this settings page automatically checks Account Status. Open Diagnostics and confirm <code>Saved user key</code> shows <code>verified — accepted by API</code>. To force another check at any time, choose Refresh Account Status; a successful forced check immediately says <code>Saved key accepted by API.</code></p>";
         echo "<p class=\"description\">If the key is rejected, create a replacement in your SOLE account, replace and save it here, refresh Account Status again, and revoke keys you no longer use.</p>";
         echo "<p class=\"description\">Submit calls may return cached job ids or results when inputs match recent requests.</p>";
         echo "</td>";
@@ -1362,7 +1465,7 @@ final class Routines_AdminSettings implements Routines_RoutineInterface {
         echo '<input type="number" min="1" max="5" name="sole_engine_retry_attempts" id="sole_engine_retry_attempts" value="' .
             \esc_attr((string) $retryAttempts) .
             '" class="small-text" />';
-        echo "<p class=\"description\">Total number of attempts per request. Applies only to transient network or provider failures.</p>";
+        echo "<p class=\"description\">Total number of attempts per request. Applies only to transient network or provider failures. Content sent to be indexed is not retried within the request.</p>";
         echo "</td>";
         echo "</tr>";
         echo "<tr>";
@@ -1413,7 +1516,7 @@ final class Routines_AdminSettings implements Routines_RoutineInterface {
         echo "Enable semantic features (relevance, search)";
         echo "</label>";
         echo "<p class=\"description\">Semantic features allow plugins to compare content similarity and search across your site.</p>";
-        echo "<p class=\"description\">When enabled, content embeddings are stored on the central API. Disable this if you prefer not to store any site content data remotely.</p>";
+        echo "<p class=\"description\">When enabled, published content without a password is sent to the Engine for semantic indexing. Turning this off does not delete what the Engine already holds.</p>";
         echo "<p class=\"description\"><strong>Note:</strong> Disabling this will break any dependent plugins that rely on semantic search or relevance features. LLM features (chat, translate, summary) remain available.</p>";
         echo "</td>";
         echo "</tr>";
@@ -1423,8 +1526,8 @@ final class Routines_AdminSettings implements Routines_RoutineInterface {
         echo '<input type="text" name="sole_engine_caller_blocklist" id="sole_engine_caller_blocklist" value="' .
             \esc_attr($callerBlocklistValue) .
             '" class="regular-text" />';
-        echo "<p class=\"description\">Comma-separated list of plugin slugs to block from using the engine (e.g. <code>bad-plugin, another-plugin</code>).</p>";
-        echo "<p class=\"description\">Blocked plugins receive a <code>caller_blocked</code> error immediately. Leave empty to allow all callers.</p>";
+        echo "<p class=\"description\">Comma-separated caller IDs (e.g. <code>bad-plugin, another-plugin</code>).</p>";
+        echo "<p class=\"description\">A call that identifies itself with a listed ID is refused with <code>caller_blocked</code>. IDs are self-reported, and all WordPress AI Client calls share one, <code>wp_ai_client</code>. Leave empty to refuse none.</p>";
         echo "</td>";
         echo "</tr>";
         echo "<tr>";
@@ -1492,7 +1595,7 @@ final class Routines_AdminSettings implements Routines_RoutineInterface {
 
         echo "<h3 style=\"margin-top:16px;\">Local diagnostics</h3>";
         $diagnostics->renderDiagnosticsTable();
-        echo "<h3 style=\"margin-top:16px;\">Per-caller credit usage</h3>";
+        echo "<h3 style=\"margin-top:16px;\">Per-caller reported usage</h3>";
         $diagnostics->renderCallerCreditsTable();
         echo "<h3 style=\"margin-top:16px;\">Error log</h3>";
         $diagnostics->renderErrorLog();
@@ -1503,34 +1606,37 @@ final class Routines_AdminSettings implements Routines_RoutineInterface {
         echo "<span id=\"sole_engine_clear_cache_result\" style=\"margin-left:8px;\"></span>";
         echo "<p class=\"description\">Deletes all cached job IDs, replies, and error entries. Use when cached errors are blocking retries.</p>";
         echo "</div>";
-        echo "<h3 style=\"margin-top:16px;\">Purge site data</h3>";
-        echo "<div>";
-        echo "<button type=\"button\" class=\"button\" id=\"sole_engine_purge_site\" style=\"color:#b32d2e;\">Purge All Site Data</button>";
-        echo "<span id=\"sole_engine_purge_spinner\" style=\"display:none;margin-left:8px;\">Purging...</span>";
-        echo "<span id=\"sole_engine_purge_result\" style=\"margin-left:8px;\"></span>";
-        echo "<p class=\"description\">Deletes all stored embeddings and job history for this site from the central API.</p>";
-        echo "<p class=\"description\">Sole Engine features will be unavailable for at least 1 minute while the purge completes. Dependent plugins may show errors during this time.</p>";
-        echo "<p class=\"description\"><strong>When to use:</strong> After changing your site URL, to clear corrupted data, to reindex content from scratch, or if you want to remove all stored data for privacy reasons.</p>";
-        echo "</div>";
+        $diagnostics->renderPurgeSection();
 
         $semanticEnabled = \get_option("sole_engine_semantic_enabled");
         $showContentIndex = !($semanticEnabled === "0");
         if ($showContentIndex) {
-            $bulkIndexer = $this->makeBulkIndexer();
+            $bulkIndexer = (new Indexing_Factory())->makeBulkIndexer();
                                                                            
                                                                              
                                                                                
             $pendingCount = $bulkIndexer->countPendingPosts();
             $pendingDisplay = $pendingCount === null ? "unknown" : (string) $pendingCount;
+            $withdrawalCount = $bulkIndexer->countOwedWithdrawals();
+            $withdrawalDisplay = $withdrawalCount === null ? "unknown" : (string) $withdrawalCount;
+            $waitingCount = $bulkIndexer->countWaitingPosts();
+            $waitingDisplay = $waitingCount === null ? "unknown" : (string) $waitingCount;
+            $stoppedCount = $bulkIndexer->countStoppedPosts();
+            $stoppedDisplay = $stoppedCount === null ? "unknown" : (string) $stoppedCount;
+                                                                               
+                                                                     
+                                             
+            $retryCount = ($waitingCount ?? 0) + ($stoppedCount ?? 0);
+            $retryCountKnown = $waitingCount !== null && $stoppedCount !== null;
             $lastBatchRun = $bulkIndexer->getLastBatchRun();
             $cronStale = $bulkIndexer->isCronStale();
             $lastRunDisplay = $lastBatchRun !== null ? \gmdate("Y-m-d H:i:s", (int) $lastBatchRun) . " UTC" : "Never";
 
-            $reindexPoller = $this->makeReindexPoller();
+            $reindexPoller = (new Indexing_Factory())->makeReindexPoller();
             $lastReindexPoll = $reindexPoller->getLastPoll();
             $lastReindexDisplay = $lastReindexPoll !== null ? \gmdate("Y-m-d H:i:s", (int) $lastReindexPoll) . " UTC" : "Never";
 
-            $spacePoller = $this->makeSpacePoller();
+            $spacePoller = (new Indexing_Factory())->makeSpacePoller();
             $spaceIdentity = $spacePoller->getSpaceIdentity();
             $spaceIdentityDisplay = $spaceIdentity !== null ? $spaceIdentity : "Not yet seeded";
             $lastSpacePoll = $spacePoller->getLastPoll();
@@ -1539,11 +1645,32 @@ final class Routines_AdminSettings implements Routines_RoutineInterface {
             echo "<h3 style=\"margin-top:16px;\">Content Index</h3>";
             echo "<table class=\"widefat striped\" style=\"max-width:500px;\">";
             echo "<tr><td>Posts pending indexing</td><td id=\"sole_engine_index_pending\">" . \esc_html($pendingDisplay) . "</td></tr>";
+            echo "<tr><td>Posts waiting to retry after a failure</td><td id=\"sole_engine_index_waiting\">" . \esc_html($waitingDisplay) . "</td></tr>";
+            echo "<tr><td>Posts stopped after repeated failures</td><td id=\"sole_engine_index_stopped\">" . \esc_html($stoppedDisplay) . "</td></tr>";
+            echo "<tr><td>Protected posts awaiting an accepted delete request</td><td id=\"sole_engine_index_withdrawals\">" . \esc_html($withdrawalDisplay) . "</td></tr>";
             echo "<tr><td>Last batch run</td><td id=\"sole_engine_index_last_run\">" . \esc_html($lastRunDisplay) . "</td></tr>";
             echo "<tr><td>Last reindex poll</td><td>" . \esc_html($lastReindexDisplay) . "</td></tr>";
             echo "<tr><td>Last space poll</td><td>" . \esc_html($lastSpaceDisplay) . "</td></tr>";
             echo "<tr><td>Embedding space</td><td><code style=\"word-break:break-all;\">" . \esc_html($spaceIdentityDisplay) . "</code></td></tr>";
             echo "</table>";
+            if (($stoppedCount ?? 0) > 0) {
+                                                                                
+                $listed = $bulkIndexer->listStoppedPosts(self::STOPPED_LIST_LIMIT);
+                echo "<p style=\"margin-bottom:2px;\">Stopped posts:</p><ul id=\"sole_engine_stopped_list\" style=\"margin-top:0;list-style:disc;padding-left:20px;\">";
+                foreach ($listed as $stoppedPost) {
+                    $title = $stoppedPost->post_title !== "" ? $stoppedPost->post_title : "(no title)";
+                    $editLink = \current_user_can("edit_post", $stoppedPost->ID) ? \get_edit_post_link($stoppedPost->ID, "raw") : null;
+                    if (\is_string($editLink) && $editLink !== "") {
+                        echo "<li><a href=\"" . \esc_url($editLink) . "\">" . \esc_html($title) . "</a></li>";
+                    } else {
+                        echo "<li>" . \esc_html($title) . "</li>";
+                    }
+                }
+                if ($stoppedCount > \count($listed)) {
+                    echo "<li>and " . \esc_html((string) ($stoppedCount - \count($listed))) . " more</li>";
+                }
+                echo "</ul>";
+            }
             if ($cronStale) {
                 echo "<div class=\"notice notice-warning inline\" style=\"margin:8px 0;\"><p>The scheduled indexing job has not fired recently (WP-Cron needs site traffic to run). Use the button below to run it manually.</p></div>";
             }
@@ -1551,49 +1678,22 @@ final class Routines_AdminSettings implements Routines_RoutineInterface {
             echo "<button type=\"button\" class=\"button\" id=\"sole_engine_index_batch_btn\">Run scheduled job now</button>";
             echo "<button type=\"button\" class=\"button\" id=\"sole_engine_index_refresh_btn\">Refresh Status</button>";
             echo "<button type=\"button\" class=\"button\" id=\"sole_engine_reindex_all_btn\">Reindex everything</button>";
+            if ($retryCount > 0) {
+                $retryLabel = !$retryCountKnown ? "Try the posts that failed again" : ($retryCount === 1 ? "Try this post again" : "Try these " . \esc_html((string) $retryCount) . " posts again");
+                echo "<button type=\"button\" class=\"button\" id=\"sole_engine_retry_stopped_btn\">" . $retryLabel . "</button>";
+            }
             echo "<span id=\"sole_engine_index_spinner\" style=\"display:none;margin-left:8px;\">Processing...</span>";
             echo "<span id=\"sole_engine_index_result\" style=\"margin-left:8px;\"></span>";
             echo "</div>";
-            echo "<p class=\"description\">Indexes published posts that have not yet been processed. Runs automatically via WP-Cron when semantic features are enabled.</p>";
-            echo "<p class=\"description\">\"Reindex everything\" re-embeds the entire site from scratch (every published post). The plugin does this automatically when the engine's embedding model changes; use the button to force it manually. It consumes engine quota proportional to your content.</p>";
+            echo "<p class=\"description\">Indexes published posts without a password that have not yet been processed. Runs automatically via WP-Cron when semantic features are enabled.</p>";
+            echo "<p class=\"description\">\"Reindex everything\" re-embeds the entire site from scratch (every published post without a password). The plugin does this automatically when the engine's embedding model changes; use the button to force it manually. It consumes engine quota proportional to your content. Until a post is sent again, its semantic search results may be reduced.</p>";
+            if ($retryCount > 0) {
+                echo "<p id=\"sole_engine_retry_help\" class=\"description\">\"Try these posts again\" sends the posts that failed again now, which uses your Engine allowance. A post that already has a matching record is retried at the next daily check, only while the Engine still lists it.</p>";
+            }
         }
 
         echo "</div>";
         echo "</div>";
-    }
-
-    private function makeBulkIndexer(): Indexing_BulkIndexer {
-        $configFactory = new Config_Factory();
-        $configStore = $configFactory->makeStore();
-        $httpFactory = new Http_Factory();
-        $processor = new Indexing_ContentProcessor();
-        $diagnosticsFactory = new Diagnostics_Factory();
-        $diagnostics = $diagnosticsFactory->makeStore();
-        $client = new Indexing_EmbeddingsClient($configStore, $httpFactory->makeClient(30), $diagnostics);
-        return new Indexing_BulkIndexer($processor, $client, $configStore, $diagnostics);
-    }
-
-    private function makeReindexPoller(): Indexing_ReindexPoller {
-        $configFactory = new Config_Factory();
-        $configStore = $configFactory->makeStore();
-        $httpFactory = new Http_Factory();
-        $processor = new Indexing_ContentProcessor();
-        $diagnosticsFactory = new Diagnostics_Factory();
-        $diagnostics = $diagnosticsFactory->makeStore();
-        $client = new Indexing_EmbeddingsClient($configStore, $httpFactory->makeClient(30), $diagnostics);
-        return new Indexing_ReindexPoller($processor, $client, $configStore, $diagnostics);
-    }
-
-    private function makeSpacePoller(): Indexing_SpacePoller {
-        $configFactory = new Config_Factory();
-        $configStore = $configFactory->makeStore();
-        $httpFactory = new Http_Factory();
-        $processor = new Indexing_ContentProcessor();
-        $diagnosticsFactory = new Diagnostics_Factory();
-        $diagnostics = $diagnosticsFactory->makeStore();
-        $client = new Indexing_EmbeddingsClient($configStore, $httpFactory->makeClient(30), $diagnostics);
-        $bulkIndexer = new Indexing_BulkIndexer($processor, $client, $configStore, $diagnostics);
-        return new Indexing_SpacePoller($client, $bulkIndexer, $configStore, $diagnostics);
     }
 }
 
@@ -1614,7 +1714,7 @@ final class Routines_AdminTestExternal implements Routines_RoutineInterface {
         "ticket_shape" => "Job ticket fields match contract (wasAccepted, getJobId, getError)",
         "semantic_search_flow" => "Semantic search submit + poll returns JSON reply with hits array",
         "caller_blocklist" => "Blocked caller is rejected with caller_blocked error",
-        "caller_credits" => "Successful submit records per-caller credits",
+        "caller_credits" => "Successful submit records per-caller reported usage",
     ];
 
     public function execute(): void {
@@ -1632,17 +1732,19 @@ final class Routines_AdminTestExternal implements Routines_RoutineInterface {
     }
 
     public function renderTestTable(): void {
-        echo "<table class=\"widefat striped\">";
-        echo "<thead><tr><th>Test</th><th>Description</th><th style=\"width:70px;\">Result</th><th>Detail</th><th style=\"width:50px;\"></th></tr></thead>";
-        echo "<tbody>";
+        echo "<table class=\"widefat striped sole-engine-tests\" role=\"table\">";
+        echo "<thead role=\"rowgroup\"><tr role=\"row\"><th role=\"columnheader\">Test</th><th role=\"columnheader\">Description</th>"
+            . "<th role=\"columnheader\" style=\"width:70px;\">Result</th><th role=\"columnheader\">Detail</th>"
+            . "<th role=\"columnheader\" style=\"width:50px;\"></th></tr></thead>";
+        echo "<tbody role=\"rowgroup\">";
         foreach (self::TESTS as $id => $description) {
             $prefix = "sole_engine_test_external_" . $id;
-            echo "<tr id=\"" . \esc_attr($prefix) . "_row\">";
-            echo "<td>" . \esc_html($id) . "</td>";
-            echo "<td>" . \esc_html($description) . "</td>";
-            echo "<td id=\"" . \esc_attr($prefix) . "_result\">-</td>";
-            echo "<td id=\"" . \esc_attr($prefix) . "_detail\" style=\"white-space:pre-wrap;\">-</td>";
-            echo "<td><button type=\"button\" class=\"button\" id=\"" . \esc_attr($prefix) . "_run\">Run</button></td>";
+            echo "<tr role=\"row\" id=\"" . \esc_attr($prefix) . "_row\">";
+            echo "<td role=\"cell\">" . \esc_html($id) . "</td>";
+            echo "<td role=\"cell\">" . \esc_html($description) . "</td>";
+            echo "<td role=\"cell\" id=\"" . \esc_attr($prefix) . "_result\">-</td>";
+            echo "<td role=\"cell\" id=\"" . \esc_attr($prefix) . "_detail\" style=\"white-space:pre-wrap;\">-</td>";
+            echo "<td role=\"cell\"><button type=\"button\" class=\"button\" id=\"" . \esc_attr($prefix) . "_run\">Run</button></td>";
             echo "</tr>";
         }
         echo "</tbody>";
@@ -1949,10 +2051,10 @@ final class Routines_AdminTestExternal implements Routines_RoutineInterface {
         $creditsAfter = $store->getCallerCredits();
         $after = $creditsAfter["sole-engine-self-test"] ?? 0.0;
         if ($after > $before) {
-            \wp_send_json_success(["result" => "pass", "detail" => "Credits recorded. Before: " . $before . ", after: " . $after . " (+" . ($after - $before) . ")."]);
+            \wp_send_json_success(["result" => "pass", "detail" => "Reported usage recorded. Before: " . $before . ", after: " . $after . " (+" . ($after - $before) . ")."]);
             return;
         }
-        \wp_send_json_success(["result" => "fail", "detail" => "Credits not recorded. Before: " . $before . ", after: " . $after . "."]);
+        \wp_send_json_success(["result" => "fail", "detail" => "Reported usage not recorded. Before: " . $before . ", after: " . $after . "."]);
     }
 
     private function pollLlm(\SoleEngineLLMInterface $llm, string $jobId): ?\SoleEngineReplyStringInterface {
@@ -2015,17 +2117,19 @@ final class Routines_AdminTestInternal implements Routines_RoutineInterface {
     }
 
     public function renderTestTable(): void {
-        echo "<table class=\"widefat striped\">";
-        echo "<thead><tr><th>Test</th><th>Description</th><th style=\"width:70px;\">Result</th><th>Detail</th><th style=\"width:50px;\"></th></tr></thead>";
-        echo "<tbody>";
+        echo "<table class=\"widefat striped sole-engine-tests\" role=\"table\">";
+        echo "<thead role=\"rowgroup\"><tr role=\"row\"><th role=\"columnheader\">Test</th><th role=\"columnheader\">Description</th>"
+            . "<th role=\"columnheader\" style=\"width:70px;\">Result</th><th role=\"columnheader\">Detail</th>"
+            . "<th role=\"columnheader\" style=\"width:50px;\"></th></tr></thead>";
+        echo "<tbody role=\"rowgroup\">";
         foreach (self::TESTS as $id => $description) {
             $prefix = "sole_engine_test_internal_" . $id;
-            echo "<tr id=\"" . \esc_attr($prefix) . "_row\">";
-            echo "<td>" . \esc_html($id) . "</td>";
-            echo "<td>" . \esc_html($description) . "</td>";
-            echo "<td id=\"" . \esc_attr($prefix) . "_result\">-</td>";
-            echo "<td id=\"" . \esc_attr($prefix) . "_detail\" style=\"white-space:pre-wrap;\">-</td>";
-            echo "<td><button type=\"button\" class=\"button\" id=\"" . \esc_attr($prefix) . "_run\">Run</button></td>";
+            echo "<tr role=\"row\" id=\"" . \esc_attr($prefix) . "_row\">";
+            echo "<td role=\"cell\">" . \esc_html($id) . "</td>";
+            echo "<td role=\"cell\">" . \esc_html($description) . "</td>";
+            echo "<td role=\"cell\" id=\"" . \esc_attr($prefix) . "_result\">-</td>";
+            echo "<td role=\"cell\" id=\"" . \esc_attr($prefix) . "_detail\" style=\"white-space:pre-wrap;\">-</td>";
+            echo "<td role=\"cell\"><button type=\"button\" class=\"button\" id=\"" . \esc_attr($prefix) . "_run\">Run</button></td>";
             echo "</tr>";
         }
         echo "</tbody>";
@@ -2161,7 +2265,6 @@ final class Routines_AdminTestInternal implements Routines_RoutineInterface {
             "payload" => "Raw submit self-test at " . \gmdate("c"),
             "options" => null,
         ];
-        Engine_HumanDemoBridge::mint("raw_submit", $endpoint . "/v1/tasks/submit", $payload);
         $response = $client->postJson($endpoint . "/v1/tasks/submit", $payload);
         if ($response->getError() !== null) {
             \wp_send_json_success(["result" => "fail", "detail" => "HTTP error reaching submit endpoint."]);
@@ -2188,7 +2291,7 @@ final class Routines_AdminTestInternal implements Routines_RoutineInterface {
     }
 
     private function run_content_chunking(): void {
-        $processor = new Indexing_ContentProcessor();
+        $processor = (new Indexing_Factory())->makeContentProcessor();
         $failures = [];
 
                                                       
@@ -2282,7 +2385,7 @@ final class Routines_AdminTestInternal implements Routines_RoutineInterface {
     }
 
     private function run_content_hash(): void {
-        $processor = new Indexing_ContentProcessor();
+        $processor = (new Indexing_Factory())->makeContentProcessor();
         $failures = [];
 
                                              
@@ -2361,6 +2464,223 @@ final class Routines_AiProvider implements Routines_RoutineInterface {
 }
 
    
+                                                                        
+   
+final class Routines_Indexing implements Routines_RoutineInterface {
+    public function execute(): void {
+        $indexing = new Indexing_Factory();
+        $schedule = $indexing->makeSchedule();
+
+                                                                               
+                                                                              
+                                                                              
+                                                                               
+                                                                               
+                                         
+        $schedule->seed();
+        $indexing->makeInitialObservation()->register();
+
+        $configFactory = new Config_Factory();
+        $configStore = $configFactory->makeStore();
+        $controls = $indexing->makeManualControls();
+        $lifecycle = $indexing->makePostLifecycle();
+        \add_action("updated_option", function (mixed $option, mixed $old, mixed $new) use ($configStore, $lifecycle): void {
+            if ($option === "sole_engine_semantic_enabled" && $old !== $new && $configStore->isSemanticEnabled()) {
+                $lifecycle->onSemanticEnabled();
+            }
+        }, 10, 3);
+        \add_action("woocommerce_after_product_object_save", function (mixed $product) use ($lifecycle): void {
+            if (!\is_object($product) || !\method_exists($product, "get_id")) {
+                return;
+            }
+            $postId = $product->get_id();
+            if (\is_int($postId) && $postId > 0) {
+                $lifecycle->onWooProductSaved($postId);
+            }
+        }, 10, 1);
+        foreach (["edited_term", "delete_term"] as $termHook) {
+            \add_action($termHook, function (mixed $termId, mixed $termTaxonomyId, mixed $taxonomy) use ($lifecycle): void {
+                if (\is_string($taxonomy) && \str_starts_with($taxonomy, "pa_")) {
+                    $lifecycle->onWooTaxonomyChanged();
+                }
+            }, 10, 3);
+        }
+        \add_action("set_object_terms", function (mixed $objectId, mixed $terms, mixed $termIds, mixed $taxonomy) use ($lifecycle): void {
+            if (\is_int($objectId) && \is_string($taxonomy) && \str_starts_with($taxonomy, "pa_")) {
+                $lifecycle->onWooProductSaved($objectId);
+            }
+        }, 10, 4);
+        \add_action("deleted_term_relationships", function (mixed $objectId, mixed $termIds, mixed $taxonomy) use ($lifecycle): void {
+            if (\is_int($objectId) && \is_string($taxonomy) && \str_starts_with($taxonomy, "pa_")) {
+                $lifecycle->onWooProductSaved($objectId);
+            }
+        }, 10, 3);
+        foreach (["added_post_meta", "updated_post_meta", "deleted_post_meta"] as $metaHook) {
+            \add_action($metaHook, function (mixed $metaIds, mixed $postId, mixed $key) use ($lifecycle): void {
+                if (\is_int($postId) && $key === "_product_attributes") {
+                    $lifecycle->onWooProductSaved($postId);
+                }
+            }, 10, 3);
+        }
+        foreach (["woocommerce_attribute_updated", "woocommerce_attribute_deleted"] as $attributeHook) {
+            \add_action($attributeHook, function () use ($lifecycle): void {
+                $lifecycle->onWooTaxonomyChanged();
+            }, 10, 0);
+        }
+        \add_action("activated_plugin", function (string $plugin) use ($lifecycle): void {
+            if ($plugin === "woocommerce/woocommerce.php") {
+                $lifecycle->onWooTaxonomyChanged();
+            }
+        }, 10, 1);
+
+        if (!$configStore->isSemanticEnabled()) {
+            $schedule->stopAll();
+
+                                                                         
+                                                                            
+                                                                               
+                                                                                
+                                                                              
+                                                                            
+                                                                             
+                                       
+            $refuse = function () use ($controls): void {
+                if (!\current_user_can("manage_options")) {
+                    \wp_send_json_error(["error" => "forbidden"], 403);
+                    return;
+                }
+                \check_ajax_referer("sole_engine_diagnostics", "_wpnonce");
+                $this->send($controls->refuseWhileDisabled());
+            };
+            \add_action("wp_ajax_sole_engine_bulk_index_trigger", $refuse);
+            \add_action("wp_ajax_sole_engine_index_status", $refuse);
+            \add_action("wp_ajax_sole_engine_reindex_all_trigger", $refuse);
+            \add_action("wp_ajax_sole_engine_retry_stopped_trigger", $refuse);
+
+                                                                                 
+                                                                             
+                                            
+            $fieldMoves = $indexing->makeFieldMoveGuard();
+            \add_action("wp_after_insert_post", function (int $postId, \WP_Post $post, bool $update, ?\WP_Post $postBefore = null) use ($fieldMoves): void {
+                $fieldMoves->onPostSavedWhileDisabled($postId, $postBefore);
+            }, 10, 4);
+            return;
+        }
+
+        \add_action("wp_after_insert_post", function (int $postId, \WP_Post $post, bool $update, ?\WP_Post $postBefore = null) use ($lifecycle): void {
+            $lifecycle->onPostSaved($postId, $post, $update, $postBefore);
+        }, 10, 4);
+
+        \add_action("before_delete_post", function (int $postId) use ($lifecycle): void {
+            $lifecycle->onPostDeleted($postId);
+        }, 10, 1);
+
+        \add_action("transition_post_status", function (string $newStatus, string $oldStatus, \WP_Post $post) use ($lifecycle): void {
+            $lifecycle->onStatusTransition($newStatus, $oldStatus, $post);
+        }, 10, 3);
+
+        $bulkIndexer = $indexing->makeBulkIndexer();
+
+                                
+        \add_filter("cron_schedules", function (array $schedules): array {
+            if (!isset($schedules["sole_engine_every_minute"])) {
+                $schedules["sole_engine_every_minute"] = [
+                    "interval" => 60,
+                    "display" => "Every Minute (Sole Engine)",
+                ];
+            }
+            return $schedules;
+        });
+
+                              
+        \add_action(Indexing_BulkIndexerInterface::CRON_HOOK, function () use ($bulkIndexer): void {
+            $bulkIndexer->processBatch();
+        });
+
+                                            
+        \add_action("wp_ajax_sole_engine_bulk_index_trigger", function () use ($controls): void {
+            if (!\current_user_can("manage_options")) {
+                \wp_send_json_error(["error" => "forbidden"], 403);
+                return;
+            }
+            \check_ajax_referer("sole_engine_diagnostics", "_wpnonce");
+            $this->send($controls->runBatch());
+        });
+
+                                  
+        \add_action("wp_ajax_sole_engine_index_status", function () use ($controls): void {
+            if (!\current_user_can("manage_options")) {
+                \wp_send_json_error(["error" => "forbidden"], 403);
+                return;
+            }
+            \check_ajax_referer("sole_engine_diagnostics", "_wpnonce");
+            $this->send($controls->readStatus());
+        });
+
+                                                                             
+                                                                               
+        $reindexPoller = $indexing->makeReindexPoller();
+
+        \add_action(Indexing_ReindexPollerInterface::CRON_HOOK, function () use ($indexing): void {
+                                                                               
+            $indexing->makeDailyReconciliation()->run();
+        }, 10, 0);
+
+                                                                             
+        $schedule->armOnRequest();
+
+                                                                               
+                                                                                 
+                                                                                
+        \add_action(
+            "sole_engine_settings_page_registered",
+            function (string $hookSuffix) use ($bulkIndexer, $reindexPoller): void {
+                \add_action("load-" . $hookSuffix, function () use ($bulkIndexer, $reindexPoller): void {
+                    if (!\current_user_can("manage_options")) {
+                        return;
+                    }
+                    $bulkIndexer->maybeSchedule();
+                    $reindexPoller->maybeSchedule();
+                });
+            },
+            10,
+            1
+        );
+
+                                                                               
+                                                                          
+                                                                           
+                                  
+        \add_action("wp_ajax_sole_engine_reindex_all_trigger", function () use ($controls): void {
+            if (!\current_user_can("manage_options")) {
+                \wp_send_json_error(["error" => "forbidden"], 403);
+                return;
+            }
+            \check_ajax_referer("sole_engine_diagnostics", "_wpnonce");
+            $this->send($controls->reindexEverything());
+        });
+
+                                                                                 
+        \add_action("wp_ajax_sole_engine_retry_stopped_trigger", function () use ($controls): void {
+            if (!\current_user_can("manage_options")) {
+                \wp_send_json_error(["error" => "forbidden"], 403);
+                return;
+            }
+            \check_ajax_referer("sole_engine_diagnostics", "_wpnonce");
+            $this->send($controls->retryStopped());
+        });
+    }
+
+    private function send(Indexing_ControlReplyInterface $reply): void {
+        if ($reply->isSuccessful()) {
+            \wp_send_json_success($reply->payload());
+            return;
+        }
+        \wp_send_json_error($reply->payload());
+    }
+}
+
+   
                                             
    
 final class Routines_Main implements Routines_RoutineInterface {
@@ -2372,5 +2692,142 @@ final class Routines_Main implements Routines_RoutineInterface {
         (new Routines_AdminTestInternal())->execute();
         (new Routines_Indexing())->execute();
         (new Routines_AiProvider())->execute();
+    }
+}
+
+                                                                          
+                                         
+final class Routines_OwnerReader implements Routines_OwnerReaderInterface {
+    public function __construct(
+        private readonly Config_StoreInterface $config,
+        private readonly Diagnostics_StoreInterface $diagnostics
+    ) {
+    }
+
+    public function read(): Routines_OwnerReadingInterface {
+        return $this->readAfterCheck(null);
+    }
+
+    public function readAfterCheck(?string $error): Routines_OwnerReadingInterface {
+        $credential = Routines_CredentialStatusReading::read($this->config, $this->diagnostics);
+        $state = $credential["state"];
+        $checkedAt = $credential["checked_at"];
+        $isVerified = $state === \SoleEngineCredentialReadinessInterface::STATE_VERIFIED;
+        $isInvalid = $state === \SoleEngineCredentialReadinessInterface::STATE_INVALID;
+        $account = $isVerified ? $this->readAccountRecord() : null;
+        [$accountStatus, $accountCheckedAt] = match (true) {
+            $state === \SoleEngineCredentialReadinessInterface::STATE_MISSING => ["not configured", "never"],
+            $isInvalid => ["unavailable — saved key invalid", $checkedAt ?? "never"],
+            !$isVerified => ["not verified for saved key", "never"],
+            $account === null => ["not checked for this key and Engine", "never"],
+            default => [$account->getStatus() !== "" ? $account->getStatus() : "unknown", $account->getCheckedAt()],
+        };
+                                                                           
+                                                                               
+        $saysNothing = $error !== null
+            && $error !== "user_key_invalid"
+            && $state !== \SoleEngineCredentialReadinessInterface::STATE_MISSING;
+        if ($saysNothing) {
+            [$accountStatus, $accountCheckedAt] = ["error", "error"];
+        }
+        $quota = Routines_QuotaPresentation::fromQuota($account?->getQuota() ?? [], $account !== null);
+        return new Routines_OwnerReading(
+            [
+                "sole_engine_account_status" => $accountStatus,
+                "sole_engine_account_checked_at" => $accountCheckedAt,
+                "sole_engine_quota_used" => $quota["quota_display"],
+                "sole_engine_quota_usage" => $quota["quota_percent_display"],
+                "sole_engine_key_label" => $credential["label"],
+                "sole_engine_key_action" => $credential["remediation"],
+                "sole_engine_key_accepted_at" => $isVerified ? ($checkedAt ?? "unknown") : "none for saved key",
+                "sole_engine_key_last_error" => $isInvalid ? "user_key_invalid" : "none for saved key",
+                "sole_engine_key_last_error_at" => $isInvalid ? ($checkedAt ?? "unknown") : "none for saved key",
+                "sole_engine_diagnostics_summary" => Routines_DiagnosticsSummary::forAccountOutcome(
+                    !$saysNothing,
+                    $error,
+                    $this->diagnostics->getLastHealthStatus(),
+                    $state,
+                    $account?->getStatus()
+                ),
+            ],
+            Routines_CredentialStatusReading::noticeFor($state)
+        );
+    }
+
+                                                                     
+    private function readAccountRecord(): ?Diagnostics_AccountReadingInterface {
+        $endpoint = $this->config->getEndpoint();
+        $userKey = $this->config->getUserKey();
+        if ($endpoint === null || $userKey === null) {
+            return null;
+        }
+        return $this->diagnostics->getAccountReading(\rtrim($endpoint, "/"), $userKey);
+    }
+}
+
+final class Routines_OwnerReading implements Routines_OwnerReadingInterface {
+       
+                                          
+                                                          
+       
+    public function __construct(
+        private readonly array $fields,
+        private readonly ?array $notice
+    ) {
+    }
+
+    public function getField(string $id): string {
+        return $this->fields[$id];
+    }
+
+    public function getNotice(): ?array {
+        return $this->notice;
+    }
+
+    public function toArray(): array {
+        return ["fields" => $this->fields, "notice" => $this->notice];
+    }
+}
+
+final class Routines_PurgeTarget implements Routines_PurgeTargetInterface {
+    private string $base;
+    private string $siteId;
+    private string $userKey;
+
+    public function __construct(string $base, string $siteId, string $userKey) {
+        $this->base = $base;
+        $this->siteId = $siteId;
+        $this->userKey = $userKey;
+    }
+
+    public function getBase(): string {
+        return $this->base;
+    }
+
+    public function getSiteId(): string {
+        return $this->siteId;
+    }
+
+    public function getUrl(): string {
+        return $this->base . "/v1/sites/purge";
+    }
+
+    public function getPayload(): array {
+        return [
+            "user_key" => $this->userKey,
+            "site_id" => $this->siteId,
+            "reason" => "admin_request",
+        ];
+    }
+
+    public function getBinding(): string {
+                                                                          
+                                                                           
+                        
+        return \wp_hash(\implode("\0", ["sole-engine-purge-target", $this->base, $this->siteId, $this->userKey]));
+    }
+
+    public function isBoundBy(string $binding): bool {
+        return \hash_equals($this->getBinding(), $binding);
     }
 }
